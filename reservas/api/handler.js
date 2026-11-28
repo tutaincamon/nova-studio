@@ -1,7 +1,7 @@
 // Una sola función para toda la API: vercel.json manda aquí /api/<lo que sea>.
 import crypto from "node:crypto";
 import { cmd, pipe, getJSON, setJSON, hgetall, usingMemory, scanKeys, dumpKeys, claim, hit } from "./_lib/store.js";
-import { SERVICES, PROVIDERS, RULES, BUSINESS, POINTS, MEDALS, REWARDS, COMMISSION, TRAINING, EXTRAS, PAY_METHODS, SHOP, MEMBERSHIP, publicCatalog } from "./_lib/config.js";
+import { SERVICES, PROVIDERS, RULES, BUSINESS, POINTS, MEDALS, REWARDS, COMMISSION, TRAINING, EXTRAS, PAY_METHODS, SHOP, MEMBERSHIP, RESUMEN, publicCatalog } from "./_lib/config.js";
 import * as T from "./_lib/time.js";
 import { codeMail, send, sendDetailed, shell, bookingLines, mailReady } from "./_lib/mail.js";
 import * as Card from "./_lib/stripe.js";
@@ -12,6 +12,7 @@ import { accessPolicy, MAIL_NOT_READY } from "./_lib/access.js";
 import * as Tokens from "./_lib/assistant.js";
 import * as E from "./_lib/earnings.js";
 import * as M from "./_lib/membership.js";
+import { ensureDemoSeed } from "./_lib/demo-seed.js";
 import { serveMcp } from "./_lib/mcp.js";
 import * as R from "./_lib/reengage.js";
 
@@ -3184,6 +3185,16 @@ const routes = {
   },
 
   "POST auth/verify": async ({ req, res, body }) => {
+    // MODO_DEMO=1: auth/request ya deja entrar solo con el correo; aquí, cualquier
+    // código de 6 cifras con ese correo también (para quien mande un código igualmente).
+    if (accessPolicy().demo && !body.challenge && /^\d{6}$/.test(String(body.code || "").trim())) {
+      const email = normEmail(body.email);
+      if (!EMAIL.test(email)) fail(400, "Revisa tu correo.");
+      await limit("authip:" + ip(req), 20, 900);
+      const { u, fresh } = await enterAccount(email, { verified: false });
+      await startSession(req, res, email);
+      return { ok: true, fresh, needName: !u.name };
+    }
     const c = await codeCheck(body.challenge, body.code);
     await c.consume();
     const { u, fresh } = await enterAccount(c.email, { verified: true });
@@ -4268,6 +4279,16 @@ const routes = {
     };
   },
 
+  // Resumen del mes (solo el dueño): lo que ha aportado la app. Ver resumenDelMes().
+  "GET staff/resumen": async ({ req, q }) => {
+    const me = await needStaff(req);
+    if (!me.owner) fail(403, "Esto lo ve solo el dueño.");
+    const cur = T.nowLocal().date.slice(0, 7);
+    const month = q.get("month") || cur;
+    if (!E.MONTH_RE.test(month) || month < "2020-01" || month > E.shiftMonth(cur, 12)) fail(400, "Mes incorrecto.");
+    return resumenDelMes(month);
+  },
+
   // Guarda los gastos de un mes (los meses siguientes sin gastos propios los heredan).
   "POST staff/expenses": async ({ req, body }) => {
     const me = await needStaff(req);
@@ -5009,6 +5030,59 @@ const routes = {
   },
 };
 
+// ── Resumen del mes ────────────────────────────────────────────────────────
+// Qué ha aportado la app en un mes. Criterios (todos sobre datos que ya se guardan):
+//  · bookings: citas que reservó el cliente en la app (`by === "client"`, o sin
+//    `by`) y cuya fecha de reserva (`created`) cae en el mes, sea cual sea el día
+//    de la cita. `count` incluye las canceladas; `kept` son las que siguen en pie.
+//    `income` = lo que valen las que siguen en pie: lo cobrado en caja si ya se
+//    cobró (`pay.amount`) y, si no, el precio del servicio (0 si va incluida en la
+//    membresía). `collected` = la parte de `income` que ya está cobrada.
+//  · recovered: de las citas de la app canceladas ese mes (`canceledAt` en el mes),
+//    las que otra cita NO cancelada ocupó después (mismo barbero y día, horarios
+//    que se solapan y reservada —`created`— después de la cancelación). Cuenta
+//    una vez cada cita que ocupa el hueco; `income` = lo que valen esas citas.
+//  · shop: pedidos de la tienda de la app pagados en el mes (`paidAt`), sin los
+//    cancelados. Solo `sord:*` de esta app; no se lee supply:ventas.
+//  · booksy: la cuota mensual de config.js (RESUMEN.booksyMonthly), como ahorro estimado.
+async function resumenDelMes(month) {
+  const from = `${month}-01`;
+  // Una cita reservada en el mes puede ser de días o semanas después: se miran las del mes y las 120 días siguientes.
+  const dates = [];
+  for (let d = from; d <= T.addDays(from, 31 + 120); d = T.addDays(d, 1)) dates.push(d);
+  const sets = await pipe(dates.map((d) => ["SMEMBERS", "day:" + d]));
+  const all = (await bookingsByIds([...new Set(sets.flat())])).filter((b) => b.kind === "booking");
+  const fromApp = (b) => !b.by || b.by === "client";
+  const worth = (b) => (b.pay ? Number(b.pay.amount) || 0 : svcPrice(b));
+
+  const made = all.filter((b) => fromApp(b) && String(b.created || "").startsWith(month));
+  const kept = made.filter((b) => b.status !== "canceled");
+  const bookings = {
+    count: made.length,
+    kept: kept.length,
+    canceled: made.length - kept.length,
+    income: cents(kept.reduce((a, b) => a + worth(b), 0)),
+    collected: cents(kept.filter((b) => b.pay).reduce((a, b) => a + worth(b), 0)),
+  };
+
+  const canceled = all.filter((b) => fromApp(b) && b.status === "canceled" && String(b.canceledAt || "").startsWith(month));
+  const taker = new Set();
+  const list = [];
+  for (const c of canceled) {
+    const o = all.find((x) => x.status !== "canceled" && !taker.has(x.id) && x.id !== c.id && x.date === c.date && x.provider.id === c.provider.id && x.start < c.end && c.start < x.end && String(x.created || "") > c.canceledAt);
+    if (!o) continue;
+    taker.add(o.id);
+    list.push({ id: c.id, date: c.date, start: c.start, provider: c.provider.name, service: c.service.name, price: cents(Number(c.service.price) || 0), takenBy: o.id });
+  }
+  const recovered = { canceled: canceled.length, count: list.length, income: cents(list.reduce((a, x) => a + x.price, 0)), list };
+
+  const orders = (await Shop.all()).filter((o) => (o.paidAt || "").startsWith(month) && o.estado !== "cancelado" && o.estado !== "pendiente");
+  const shop = { count: orders.length, units: orders.reduce((a, o) => a + o.items.reduce((n, l) => n + l.cantidad, 0), 0), total: cents(orders.reduce((a, o) => a + o.total, 0)) };
+
+  const monthly = Number(RESUMEN.booksyMonthly) || 0;
+  return { month, bookings, recovered, shop, booksy: { monthly, saved: monthly, estimate: true } };
+}
+
 // ── Caja ───────────────────────────────────────────────────────────────────
 const cents = (n) => Math.round(n * 100) / 100;
 // Lo que vale una cita para la caja y las ganancias: una incluida en la membresía no suma
@@ -5626,6 +5700,8 @@ export default async function handler(req, res) {
     if (path === "auth/request" && req.method === "POST" && accessPolicy().code && process.env.VERCEL && !mailReady())
       fail(503, MAIL_NOT_READY);
     const body = req.method === "POST" ? await readBody(req) : {};
+    // MODO_DEMO=1: la primera petición siembra los datos de ejemplo (aislados; ver demo-seed.js).
+    if (process.env.MODO_DEMO === "1") await ensureDemoSeed().catch((e) => console.error("Semilla demo", e.message));
     await loadTeam();
     const out = await hit.fn({ req, res, body, q: url.searchParams, params: hit.params });
     res.statusCode = 200;

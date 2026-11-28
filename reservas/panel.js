@@ -52,6 +52,7 @@ const staffMoreGroups = () =>
       [
         ["progreso", "Progreso", "Ingresos, ocupación y horas flojas", ICONS.bolt],
         staff.owner && ["ganancias", "Cuánto gana Nova", "Ingresos, gastos y beneficio neto del mes", ICONS.till],
+        staff.owner && ["resumen", "Resumen del mes", "Lo que aporta la app: citas, huecos recuperados, tienda y ahorro", ICONS.bolt],
         staff.owner && ["socios", "Socios NOVA+", "Membresías de pago: socios, cortes y cuota mensual", ICONS.gem || ICONS.users],
         staff.owner && ["avisos", "Avisos y reseñas", "Clientes dormidos, peticiones de reseña de Google e historial de envíos", ICONS.bolt],
         staff.owner && ["clientes", "Clientes", "A quién le toca volver y quién se ha perdido", ICONS.users],
@@ -827,6 +828,43 @@ const eCmp = (d, unit = "€") => {
   const cls = d.diff > 0 ? "up" : d.diff < 0 ? "down" : "";
   return `<em class="pg-delta ${cls}">${d.diff > 0 ? "▲" : d.diff < 0 ? "▼" : "="} ${eSigned(d.diff)}${d.pct == null ? "" : ` (${d.pct > 0 ? "+" : d.pct < 0 ? "−" : ""}${String(Math.abs(d.pct)).replace(".", ",")} %)`}</em>`;
 };
+
+// ── Resumen del mes: lo que aporta la app (solo el dueño) ─────────────────
+let resumenMonth = "";
+async function staffResumen() {
+  if (!staff.owner) return show(staffTop("resumen") + `<p class="ag-free">Esto lo lleva el dueño.</p>`);
+  const cur = new Date().toLocaleDateString("en-CA", { timeZone: "Atlantic/Canary" }).slice(0, 7);
+  if (!resumenMonth) resumenMonth = cur;
+  const r = await api("staff/resumen?month=" + resumenMonth);
+  const step = (n) => {
+    const [y, m] = r.month.split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7);
+  };
+  const b = r.bookings,
+    rec = r.recovered,
+    sh = r.shop;
+  const recRow = rec
+    ? `<li><span>Huecos recuperados: una cita de la app se canceló y otra ocupó la misma franja después (${rec.count} de ${rec.canceled} cancelaciones)</span><b>${euro(rec.income)}</b></li>`
+    : `<li><span>Huecos recuperados</span><b>Aún no se puede calcular</b></li>`;
+  show(
+    staffTop("resumen") +
+      `<div class="month-nav"><button type="button" class="cal-nav" data-rm="-1" aria-label="Mes anterior">‹</button><strong>${esc(monthLabel(r.month))}</strong><button type="button" class="cal-nav" data-rm="1" aria-label="Mes siguiente" ${r.month >= cur ? "disabled" : ""}>›</button></div>
+      <p class="section-label">Citas reservadas por la app</p>
+      <div class="stat3 money pg-tiles"><div><strong>${b.count}</strong><span>Reservas</span></div><div><strong>${euro(b.income)}</strong><span>Ingreso estimado</span></div><div><strong>${rec ? rec.count : "—"}</strong><span>Huecos recuperados</span></div></div>
+      <ul class="caja-rows en-lines">
+        <li><span>Reservas hechas en el mes por clientes (${b.kept} siguen en pie, ${b.canceled} canceladas)</span><b>${b.count}</b></li>
+        <li><span>Ingreso estimado de las que siguen en pie: lo cobrado en caja y, si aún no se cobró, el precio del servicio</span><b>${euro(b.income)}</b></li>
+        <li><span>De ese ingreso, ya cobrado en caja</span><b>${euro(b.collected)}</b></li>
+        ${recRow}
+      </ul>
+      <p class="section-label">Tienda de la app</p>
+      <ul class="caja-rows en-lines"><li><span>Pedidos pagados (${sh.units} ${sh.units === 1 ? "unidad" : "unidades"})</span><b>${sh.count} · ${euro(sh.total)}</b></li></ul>
+      <p class="section-label">Ahorro frente a Booksy</p>
+      <ul class="caja-rows en-lines"><li><span>Cuota mensual de Booksy que te ahorras</span><b>${euro(r.booksy.saved)}</b></li></ul>
+      <p class="ag-free">Es una estimación: la cuota se puede editar en config.js (RESUMEN.booksyMonthly) y no incluye la comisión Boost.</p>`,
+  );
+  $$("[data-rm]").forEach((x) => (x.onclick = () => ((resumenMonth = step(Number(x.dataset.rm))), staffResumen())));
+}
 
 async function staffEarnings() {
   const q$ = (sel, root = document) => root.querySelector(sel),
