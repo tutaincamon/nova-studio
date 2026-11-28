@@ -10,6 +10,7 @@ import handler from "./api/handler.js";
 const root = fileURLToPath(new URL(".", import.meta.url));
 const port = Number(process.argv.find((a) => /^\d+$/.test(a)) || process.env.PORT || 5180);
 if (process.argv.includes("--demo")) await (await import("./dev-seed.js")).seed();
+if (process.env.MODO_DEMO === "1") await (await import("./api/_lib/demo-seed.js")).ensureDemoSeed();
 const types = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json" };
 
 http

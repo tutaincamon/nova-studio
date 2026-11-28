@@ -5,8 +5,8 @@
 //   móvil (no cambian; una versión nueva lleva otro «?v=»).
 // - La página: primero la red (para estrenar cambios al momento) y, sin red,
 //   lo guardado.
-const CACHE = "nova-v45";
-const SHELL = ["/", "/app.css?v=45", "/i18n.js?v=45", "/app.js?v=45", "/boot.js?v=45", "/assets/logo.png", "/assets/icon-192.png"];
+const CACHE = "nova-v46";
+const SHELL = ["/", "/app.css?v=46", "/i18n.js?v=46", "/app.js?v=46", "/boot.js?v=46", "/assets/logo.png", "/assets/icon-192.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

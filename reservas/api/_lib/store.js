@@ -3,7 +3,18 @@
 // el ordenador. En Vercel sin credenciales se niega a arrancar: una memoria
 // que se borra en cada arranque perdería reservas sin avisar.
 
-const PREFIX = process.env.STORE_PREFIX || "bnova:";
+// Prefijo de las claves de la app. Con MODO_DEMO=1 (y sin STORE_PREFIX) se usa
+// otro, «bnova-demo:», para no tocar nunca los datos reales «bnova:*». Se fija al
+// cargar el módulo: el modo no cambia con la app en marcha.
+const DEMO = process.env.MODO_DEMO === "1";
+const PREFIX = process.env.STORE_PREFIX || (DEMO ? "bnova-demo:" : "bnova:");
+export const demoOn = () => DEMO;
+export const prefix = () => PREFIX;
+// Claves compartidas con la tienda web (supply:*, preventa:*): en demo van a un
+// espacio propio, nunca a las reales.
+export const SHARED_DEMO = "bnova-demo:shared:";
+// Solo para pruebas (memoria local): todas las claves tal cual están guardadas.
+export const memKeys = () => [...mem.keys()].filter((k) => alive(k));
 
 function creds() {
   const e = process.env;
@@ -294,6 +305,7 @@ export const usingMemory = () => !creds();
 // Estas órdenes van tal cual, sin añadir «bnova:».
 export async function sharedPipe(list) {
   if (!list.length) return [];
+  if (demoOn()) list = list.map(([c, k, ...a]) => [c, SHARED_DEMO + k, ...a]);
   if (!creds()) {
     if (process.env.VERCEL) throw Error("La base de datos no está conectada.");
     return list.map(sharedLocal);

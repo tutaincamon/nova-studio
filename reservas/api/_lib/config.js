@@ -135,6 +135,16 @@ export const PAY_METHODS = [
   { id: "bizum", name: "Bizum" },
 ];
 
+// «Resumen del mes» (panel del dueño).
+export const RESUMEN = {
+  // EDITABLE. Cuota mensual de Booksy para el «ahorro estimado» del resumen.
+  // Fuente: https://biz.booksy.com/es-es/precios consultada el 28/11/2026:
+  // 34,99 € + IVA / mes el primer usuario, + 8 € + IVA por empleado extra.
+  // Nova tiene 3 agendas (Airam, Ehedey, Noah) → 34,99 + 8×2 = 50,99 € + IVA 21 % = 61,70 €.
+  // Cambia este número si la cuota real es otra. No incluye la comisión Boost.
+  booksyMonthly: 61.7,
+};
+
 // Claves del panel del equipo: una por barbero, en Vercel como
 // STAFF_PIN_AIRAM, STAFF_PIN_EHEDEY y STAFF_PIN_NOA. El dueño también entra
 // con STAFF_PIN (la clave única de antes). En local, sin variables, es 1234.
