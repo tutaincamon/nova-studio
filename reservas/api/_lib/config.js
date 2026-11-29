@@ -4,6 +4,8 @@
 // y volver a desplegar. El resto del código no sabe nada de NOVA.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { readFileSync } from "node:fs";
+
 // Horario del salón, por día de la semana (0 = domingo … 6 = sábado).
 // Cada día es una lista de tramos [desde, hasta]. Día sin tramos = cerrado.
 const SALON = {
@@ -305,3 +307,37 @@ export function publicCatalog() {
     payMethods: PAY_METHODS,
   };
 }
+
+// ── Marca opcional ──────────────────────────────────────────────────────────
+// Si existe api/_lib/brand.json (lo genera scripts/build-brand.js para una
+// copia de demostración; NO está en el repo), su `config` se mezcla sobre las
+// constantes de arriba. Sin ese archivo no cambia nada. Se mezcla en el sitio
+// (sin reasignar) para que los demás módulos vean los valores nuevos.
+const mergeById = (target, patch) => {
+  for (const x of patch) {
+    const cur = target.find((t) => t.id === x.id);
+    if (cur) Object.assign(cur, x);
+    else target.push(x);
+  }
+};
+function loadBrand() {
+  let b;
+  try {
+    b = JSON.parse(readFileSync(new URL("./brand.json", import.meta.url), "utf8"));
+  } catch {
+    return null;
+  }
+  const c = (b && b.config) || {};
+  const objs = { BUSINESS, COMMISSION, SHOP, RESUMEN, RULES, POINTS, TRAINING };
+  for (const [k, o] of Object.entries(objs)) if (c[k]) Object.assign(o, c[k]);
+  if (c.COMMISSION) for (const k of Object.keys(COMMISSION)) if (!(k in c.COMMISSION)) delete COMMISSION[k];
+  if (c.PROVIDERS) PROVIDERS.splice(0, PROVIDERS.length, ...c.PROVIDERS.map((p) => ({ hours: SALON, ...p })));
+  for (const [k, a] of Object.entries({ SERVICES, LEAGUES, REWARDS, EXTRAS })) if (c[k]) mergeById(a, c[k]);
+  if (c.MEMBERSHIP) {
+    const { plans, ...rest } = c.MEMBERSHIP;
+    Object.assign(MEMBERSHIP, rest);
+    if (plans) mergeById(MEMBERSHIP.plans, plans);
+  }
+  return b;
+}
+export const BRAND = loadBrand();

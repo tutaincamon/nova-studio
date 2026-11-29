@@ -196,19 +196,26 @@ async function seed() {
   }
 
   // ── Pedidos de la tienda de la app (3 este mes, 1 el anterior) ──
+  // Las prendas salen del catálogo de la marca (las que se pueden vender, por orden).
+  const venta = Sup.SEED.filter((p) => p.estado === "disponible" && p.precio != null);
   const orders = [
-    ["PDDEMO01", 5, 1, "camiseta-rosa", "L", 1, "entregado"],
-    ["PDDEMO02", 3, 3, "camiseta-rosa", "XL", 2, "pagado"],
-    ["PDDEMO03", 1, 6, "camiseta-rosa", "L", 1, "listo"],
-    ["PDDEMO04", -15, 2, "camiseta-rosa", "XXL", 1, "entregado"],
+    ["PDDEMO01", 5, 1, 0, "L", 1, "entregado"],
+    ["PDDEMO02", 3, 3, 0, "XL", 2, "pagado"],
+    ["PDDEMO03", 1, 6, 1, "L", 1, "listo"],
+    ["PDDEMO04", -15, 2, 0, "XXL", 1, "entregado"],
   ];
-  for (const [id, daysAgo, ci, prenda, talla, qty, estado] of orders) {
+  for (const [id, daysAgo, ci, pi, talla0, qty, estado] of orders) {
+    const pr = venta[pi % venta.length];
+    const prenda = pr.id;
+    const talla = pr.tallas.includes(talla0) ? talla0 : pr.tallas[pr.tallas.length - 1];
+    const precio = pr.precio;
+    const nombre = pr.nombre + (pr.variante ? " · " + pr.variante : "");
     const c = CLIENTS[ci];
     // Los del mes actual caen dentro del mes aunque hoy sea día 1 o 2.
     let date = daysAgo > 0 ? T.addDays(today, -Math.min(daysAgo, Number(today.slice(8)) - 1)) : T.addDays(`${thisM}-01`, daysAgo);
     const fecha = date + " 12:" + String(10 + ci * 3);
-    const total = Math.round(47.5 * qty * 100) / 100;
-    const item = { prenda, nombre: "Camiseta · Rosa", talla, cantidad: qty, base: 47.5, unit: 47.5, aplicado: "", importe: total };
+    const total = Math.round(precio * qty * 100) / 100;
+    const item = { prenda, nombre, talla, cantidad: qty, base: precio, unit: precio, aplicado: "", importe: total };
     const v = await Sup.apuntarVenta({ id: "V" + id.slice(2), fecha, canal: "app", pedido: id, prenda, nombre: item.nombre, talla, cantidad: qty, importe: total, cliente: c.name, email: c.email, por: "cliente" });
     const o = {
       id,

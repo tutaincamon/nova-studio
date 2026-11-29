@@ -698,6 +698,7 @@ function fakeGoogle() {
 }
 
 async function readBooksy() {
+  if (!/booksy\./i.test(BUSINESS.rating.url || "")) return null; // la nota no viene de Booksy: no hay nada que leer
   try {
     const ctl = AbortSignal.timeout(4000);
     const res = await fetch(BUSINESS.rating.url, { signal: ctl, headers: { "User-Agent": "Mozilla/5.0 (compatible; NOVA-reservas)" } });
