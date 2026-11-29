@@ -70,7 +70,7 @@ describe("MODO_DEMO", () => {
   test("con STORE_PREFIX lo respeta (y lo compartido sigue aislado)", () => {
     const code = `const s = await import("./api/_lib/store.js"); await s.cmd("SET","a","1"); await s.sharedPipe([["SET","supply:x","1"]]); console.log(JSON.stringify([s.prefix(), s.memKeys()]));`;
     const out = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", code], { cwd: root, env: { PATH: process.env.PATH, MODO_DEMO: "1", STORE_PREFIX: "otro:" } }).toString());
-    assert.deepEqual(out, ["otro:", ["otro:a", "bnova-demo:shared:supply:x"]]);
+    assert.deepEqual(out, ["otro:", ["otro:a", "otro:shared:supply:x"]]);
   });
 
   test("es idempotente: no vuelve a sembrar", async () => {
