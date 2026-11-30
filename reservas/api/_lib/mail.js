@@ -21,6 +21,7 @@ export function shell(title, body) {
 // Igual que send, pero dice por qué falló (mensaje de Resend, sin secretos ni cabeceras).
 export async function sendDetailed(to, subject, title, bodyHtml, replyTo, attachments) {
   if (!mailReady()) return { ok: false, error: "El correo no está activado (falta RESEND_API_KEY)." };
+  if (/@guest\.nova\.local$/i.test(String(to || "").trim())) return { ok: false, error: "Ese cliente reservó sin correo: no hay dónde escribirle." }; // fichas de invitado (reserva sin cuenta): nunca se les escribe
   if (/\.invalid$/i.test(String(to || "").trim())) return { ok: false, error: "Las direcciones .invalid no reciben correo." }; // clientes de prueba: nunca se les escribe
   try {
     const r = await fetch("https://api.resend.com/emails", {
@@ -65,3 +66,10 @@ export const bookingLines = (b, when) =>
   `<p style="margin:0 0 6px"><b>${esc(b.service.name)}</b> con ${esc(b.provider.name)}</p>
    <p style="margin:0 0 6px">${esc(when)} · ${esc(b.start)}</p>
    <p style="margin:0">${b.service.price ? esc(b.service.price + " €") + " · " : ""}Pago en el local</p>`;
+
+// ── SMS y WhatsApp al cliente: HUECO PREPARADO, sin proveedor ───────────────
+// `notifyCustomer` (handler.js) ya los llama con el móvil del cliente y el texto.
+// Hoy no envían nada y devuelven false. Aquí irá el proveedor (Twilio, WhatsApp
+// Cloud API, 360dialog…): una sola función por canal, sin tocar el resto.
+export const sendSms = async (_phone, _text) => false;
+export const sendWhatsApp = async (_phone, _text) => false;

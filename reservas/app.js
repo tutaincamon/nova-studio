@@ -1290,10 +1290,10 @@ const pages = {
     saveDraft();
     const team = teamFor(s);
     show(
-      back("home", "Cambiar servicio") +
+      back("reservar", "Cambiar servicio") +
         heading("Elige a tu barbero", `${esc(tx(s.name))} · ${s.duration} min · ${euro(s.price)}`) +
         (team.length > 1
-          ? `<a class="any-pick" href="#time/any"><span class="any-ic" aria-hidden="true">${svg(ICONS.users)}</span><span><strong>Sin preferencia</strong><small>La primera hora libre de cualquiera del equipo</small></span><span class="any-go" aria-hidden="true">→</span></a>`
+          ? `<a class="any-pick" href="#time/any"><span class="any-ic" aria-hidden="true">${svg(ICONS.users)}</span><span><strong>${L("Me da igual", "Anyone is fine")}</strong><small>${L("El primer barbero libre a esa hora (el que tenga menos carga)", "The first free barber at that time (the least busy one)")}</small></span><span class="any-go" aria-hidden="true">→</span></a>`
           : "") +
         `<div class="cromos${team.length === 1 ? " solo" : ""}">${team
           .map(
@@ -1351,10 +1351,21 @@ const pages = {
     await calendar({ backTo: `barber/${draft.service}`, backLabel: "Cambiar barbero" });
   },
 
-  // Enlace de los correos a clientes dormidos: #reservar/<servicio>/<barbero> deja puestos los de siempre.
+  // Enlace directo de reserva (Google Maps, Instagram, correos): sin login y sin pasar por la portada.
+  //   #reservar → elegir servicio · #reservar/<servicio> → elegir barbero · #reservar/<servicio>/<barbero|any> → ir a las horas.
   async reservar([sid, pid]) {
+    if (!sid) {
+      show(
+        heading(L("Reserva tu cita", "Book your appointment"), L("Elige el servicio. Después, tu barbero y la hora: sin cuenta ni contraseña.", "Pick a service. Then your barber and a time: no account, no password.")) +
+          serviceList() +
+          legalLinks(),
+      );
+      return;
+    }
     const s = svcById(sid);
-    if (!s || s.consult || !provById(pid)) return go("home");
+    if (!s || s.consult) return go("reservar");
+    if (!pid) return location.replace("#barber/" + s.id);
+    if (pid !== "any" && !provById(pid)) return location.replace("#barber/" + s.id);
     draft = { service: s.id, provider: pid };
     saveDraft();
     location.replace("#time/" + pid);
@@ -1372,12 +1383,12 @@ const pages = {
     location.replace("#time/" + pid);
   },
 
-  async move([id]) {
-    const { booking: b } = await api("bookings/" + id);
-    draft = { service: b.service.id, provider: b.provider.id, moving: b.id };
+  async move([id, tok]) {
+    const { booking: b } = await api(tok ? `cita/${id}/${tok}` : "bookings/" + id);
+    draft = { service: b.service.id, provider: b.provider.id, moving: b.id, ...(tok ? { magic: tok } : {}) };
     if (!calMonth) calMonth = monthKey(salonDate());
-    const panel = staff && staffMove === b.id;
-    await calendar({ backTo: panel ? "equipo" : `booking/${b.id}`, backLabel: panel ? "Volver a la agenda" : "Volver a la cita" });
+    const panel = !tok && staff && staffMove === b.id;
+    await calendar({ backTo: panel ? "equipo" : tok ? `cita/${b.id}/${tok}` : `booking/${b.id}`, backLabel: panel ? "Volver a la agenda" : "Volver a la cita" });
   },
 
   async details() {
@@ -1385,9 +1396,10 @@ const pages = {
     const s = svcById(draft.service),
       p = provById(draft.provider);
     const summary = `<div class="pick-summary">${face(p)}<div><strong>${esc(tx(s.name))} · ${euro(s.price)}</strong><span>${esc(p.name)} · ${esc(longDay(draft.date))} · ${esc(draft.start)}</span></div></div>` + memberHint(s, draft.date);
-    // Sin cuenta (o sin nombre): se entra aquí mismo con el correo y el código,
-    // y al acabar se vuelve a esta pantalla, ya para confirmar con un toque.
-    if (!user || !user.name) {
+    // Sin cuenta: nombre y móvil, nada más (ver guestDetails).
+    if (!user) return guestDetails(s, p, summary);
+    // Con cuenta pero sin nombre: se pide aquí mismo y se vuelve para confirmar con un toque.
+    if (!user.name) {
       show(
         back(`time/${draft.provider}`, "Cambiar hora") +
           (user
@@ -1541,9 +1553,22 @@ const pages = {
         (b.merch
           ? `<div class="card series-note"><strong>${L("NOVA Supply: lo recoges en tu cita", "NOVA Supply: pick it up at your visit")}</strong><span>${b.merch.items.map((l) => `${esc(l.nombre)} · ${esc(l.talla)}${l.cantidad > 1 ? " × " + l.cantidad : ""}`).join(" · ")}</span><span>${L(`Total ${euro(b.merch.total)}, se paga en el local.`, `Total ${euro(b.merch.total)}, paid at the studio.`)}</span></div>`
           : "") +
+        (b.contact ? `<p class="muted booked-mail">${L(`Te hemos escrito a ${esc(b.contact)} con los detalles.`, `We've emailed the details to ${esc(b.contact)}.`)}</p>` : "") +
         calButtons({ ...b, end: addMin(b.start, b.service.duration) }) +
-        `<a class="btn wide" style="margin-top:10px" href="#booking/${esc(b.id)}">Ver, cambiar o cancelar mi cita</a>`,
+        `<a class="btn wide secondary" style="margin-top:10px" href="${esc(catalog.business.maps)}" target="_blank" rel="noopener">${svg(ICONS.pin)} ${L("Cómo llegar", "Get directions")}</a>` +
+        `<a class="btn wide" style="margin-top:10px" href="${!user && b.manage ? `#cita/${esc(b.id)}/${esc(b.manage.token)}` : `#booking/${esc(b.id)}`}">${L("Cancelar o cambiar la cita", "Cancel or change the booking")}</a>` +
+        (!user && b.manage
+          ? `<button type="button" class="btn wide secondary" id="copy-manage" style="margin-top:10px">${L("Copiar el enlace de mi cita", "Copy my booking link")}</button><p class="muted">${L("Guarda ese enlace: con él cambias o cancelas la cita sin cuenta ni contraseña.", "Keep that link: you can change or cancel the booking with it, no account or password needed.")}</p>`
+          : ""),
     );
+    $("#copy-manage")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(location.origin + b.manage.path);
+        toast(L("Enlace copiado.", "Link copied."));
+      } catch {
+        toast(location.origin + b.manage.path);
+      }
+    });
     confetti();
     installAfterBooking();
   },
@@ -1578,13 +1603,18 @@ const pages = {
     if (more) more.onclick = () => (($("#past-more").hidden = false), more.remove());
   },
 
-  async booking([id]) {
-    const r = await api("bookings/" + id),
+  // Con sesión: #booking/<id>. Sin cuenta: #cita/<id>/<token> (enlace mágico del correo y de la confirmación).
+  async cita(args) {
+    return pages.booking(args);
+  },
+  async booking([id, tok]) {
+    const base = tok ? `cita/${id}/${tok}` : `bookings/${id}`;
+    const r = await api(base),
       b = r.booking,
       p = provById(b.provider.id),
       active = b.status === "confirmed" && !r.past;
     show(
-      back("bookings", "Mis citas") +
+      (tok ? "" : back("bookings", "Mis citas")) +
         heading(esc(tx(b.service.name)), `${esc(longDay(b.date))} · ${esc(b.start)}`) +
         `<div class="pick-summary">${face(p)}<div><strong>${L("Con", "With")} ${esc(b.provider.name)}</strong><span>${b.service.duration} min · ${b.membership?.included ? L("incluida en tu membresía", "included in your membership") : `${euro(b.service.price)} · ${L("pago en el local", "pay at the shop")}`}</span></div></div>` +
         `<div class="card"><dl class="detail-list">
@@ -1600,7 +1630,7 @@ const pages = {
               <a class="btn wide secondary" href="${esc(catalog.business.maps)}" target="_blank" rel="noopener">${svg(ICONS.pin)} Cómo llegar</a>
               ${
                 r.canChange
-                  ? `<a class="btn wide" href="#move/${esc(b.id)}">Cambiar día u hora</a><button class="btn wide danger" type="button" id="cancel">Cancelar cita</button>`
+                  ? `<a class="btn wide" href="#move/${esc(b.id)}${tok ? "/" + esc(tok) : ""}">Cambiar día u hora</a><button class="btn wide danger" type="button" id="cancel">Cancelar cita</button>`
                   : `<p class="warning">${L(
                       `Quedan menos de ${catalog.rules.cancelHours} horas. Para cambiarla de hora, escríbenos. Si la cancelas ahora${
                         r.lateFee ? `, según las condiciones se te pueden cobrar ${euro(r.lateFee)}: tu barbero lo revisará y, si hay un motivo justificado, no se cobra` : ", avísanos"
@@ -1617,7 +1647,7 @@ const pages = {
             </div>`
           : `<a class="btn wide" href="#barber/${esc(b.service.id)}">Reservar otra igual</a>`),
     );
-    $("#pay-now")?.addEventListener("click", () => payPending(b).catch((e) => toast(e.message)));
+    $("#pay-now")?.addEventListener("click", () => payPending(b, base).catch((e) => toast(e.message)));
     $("#cancel")?.addEventListener("click", () => {
       const sh = sheet(
         `<h2>¿Cancelar la cita?</h2><p>${L(
@@ -1637,7 +1667,7 @@ const pages = {
         e.currentTarget.disabled = true;
         const allSeries = !!sh.el.querySelector("#all-series")?.checked;
         try {
-          const x = await api(`bookings/${b.id}/cancel`, { series: allSeries });
+          const x = await api(`${base}/cancel`, { series: allSeries });
           availCache.clear();
           sh.close();
           toast(x.late ? "Cita cancelada. Tu barbero revisará si se cobra." : x.cutReturned ? L("Cita cancelada. Te devolvemos el corte de tu membresía.", "Booking cancelled. Your membership cut is back.") : "Cita cancelada.");
@@ -1992,6 +2022,31 @@ async function calendar({ backTo, backLabel }) {
   if (!selectedDate.startsWith(calMonth) || (!dayPicked && !avail[selectedDate]?.length)) selectedDate = firstOpen(avail) || "";
   getAvail(s.id, p.id, shiftMonth(calMonth, 1)).catch(() => {});
 
+  // Hoy y mañana primero: un toque en la hora y se pasa a los datos. El calendario queda en «Otros días».
+  const quick = !draft.moving && !staff && !openFrom;
+  let quickHtml = "";
+  if (quick) {
+    const d0 = salonDate(),
+      d1 = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + 1),
+      days = [isoDay(d0), isoDay(d1)],
+      avs = await Promise.all(days.map((d) => getAvail(s.id, p.id, d.slice(0, 7)).catch(() => ({}))));
+    quickHtml =
+      `<div class="quick-days">` +
+      days
+        .map((d, i) => {
+          const ts = avs[i][d] || [];
+          return `<section class="quick-day"><h2 class="times-title">${i ? L("Mañana", "Tomorrow") : L("Hoy", "Today")} <small>${esc(shortDay(d))}</small></h2>${
+            ts.length
+              ? `<div class="time-grid">${ts.map((t) => `<button type="button" class="time-pill" data-qdate="${d}" data-qtime="${t}">${t}</button>`).join("")}</div>`
+              : `<p class="quick-empty">${L("Sin horas libres: el salón está cerrado o completo ese día.", "No free times: the shop is closed or fully booked that day.")}</p>`
+          }</section>`;
+        })
+        .join("") +
+      `</div><p class="section-label">${L("Otros días", "Other days")}</p>`;
+    // Con hoy y mañana a la vista, no se marca ningún otro día hasta que se toque uno.
+    if (!dayPicked && days.includes(selectedDate)) selectedDate = "";
+  }
+
   const [cy, cm] = calMonth.split("-").map(Number),
     lead = (new Date(cy, cm - 1, 1).getDay() + 6) % 7,
     total = new Date(cy, cm, 0).getDate(),
@@ -2027,6 +2082,7 @@ async function calendar({ backTo, backLabel }) {
     back(backTo, backLabel) +
       heading(draft.moving ? "Elige la nueva hora" : "Día y hora") +
       `<div class="pick-summary">${face(p)}<div><strong>${esc(s.name)}</strong><span>${esc(p.name)} · ${s.duration} min · ${euro(s.price)}</span></div></div>` +
+      quickHtml +
       (openFrom
         ? `<p class="open-from">${L(`Aquí se reserva a partir del <b>${esc(fmtDay(openFrom, { weekday: "long", day: "numeric", month: "long" }))}</b>. Para antes, pide tu cita en Booksy.`, `Online booking here starts on <b>${esc(longDay(openFrom))}</b>. For earlier dates, book on Booksy.`)}${
             catalog.rules.openBefore ? ` <a href="${esc(catalog.rules.openBefore)}" target="_blank" rel="noopener noreferrer">${L("Ir a Booksy ↗", "Go to Booksy ↗")}</a>` : ""
@@ -2043,7 +2099,9 @@ async function calendar({ backTo, backLabel }) {
             <button type="button" class="btn wide" id="wl-btn">Avísame si se libera</button></div></div>`
         : selectedDate
         ? `<div class="times"><h2 class="times-title">${esc(longDay(selectedDate))}</h2>${morning.length ? `<p class="times-label">${L("Mañana", "Morning")}</p><div class="time-grid">${morning.map(pill).join("")}</div>` : ""}${afternoon.length ? `<p class="times-label">${L("Tarde", "Afternoon")}</p><div class="time-grid">${afternoon.map(pill).join("")}</div>` : ""}</div>`
-        : '<p class="empty">No quedan horas libres este mes. Prueba el mes siguiente.</p>') +
+        : quick
+          ? `<p class="muted">${L("Toca un día del calendario para ver sus horas.", "Tap a day on the calendar to see its times.")}</p>`
+          : '<p class="empty">No quedan horas libres este mes. Prueba el mes siguiente.</p>') +
       `<div style="height:150px"></div>`,
   );
   $("#prev-month").onclick = () => ((calMonth = shiftMonth(calMonth, -1)), (dayPicked = false), render());
@@ -2067,10 +2125,19 @@ async function calendar({ backTo, backLabel }) {
   });
 
   // Elegir hora solo la marca; se avanza con «Continuar» por si se equivoca.
+  $$("[data-qtime]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        tap();
+        Object.assign(draft, { date: b.dataset.qdate, start: b.dataset.qtime });
+        saveDraft();
+        go("details");
+      }),
+  );
   const bar = document.createElement("div");
   bar.className = "continue-bar visible";
   bar.innerHTML = `<div class="continue-info"><span>${draft.moving ? "Nueva hora" : "Tu cita"}</span><strong id="continue-when">Elige una hora</strong></div><button type="button" class="btn" id="continue-btn" disabled>${draft.moving ? "Cambiar" : "Continuar"}</button>`;
-  $("#app").append(bar);
+  if (!quick || selectedDate) $("#app").append(bar);
   const pick = (b) => {
     $$(".time-pill.selected").forEach((x) => (x.classList.remove("selected"), x.setAttribute("aria-pressed", "false")));
     b.classList.add("selected");
@@ -2094,15 +2161,17 @@ async function calendar({ backTo, backLabel }) {
     const gap = times.getBoundingClientRect().bottom - bar.getBoundingClientRect().top + 12;
     if (gap > 0) window.scrollBy({ top: gap, behavior: "smooth" });
   });
-  $("#continue-btn").onclick = async (e) => {
+  const cbtn = $("#continue-btn");
+  if (cbtn) cbtn.onclick = async (e) => {
     if (draft.date !== selectedDate || !draft.start) return;
     if (!draft.moving) return go("details");
     e.currentTarget.disabled = true;
     try {
-      await api(`bookings/${draft.moving}/move`, { date: draft.date, start: draft.start });
+      await api(draft.magic ? `cita/${draft.moving}/${draft.magic}/move` : `bookings/${draft.moving}/move`, { date: draft.date, start: draft.start });
       availCache.clear();
       const id = draft.moving,
-        day = draft.date;
+        day = draft.date,
+        tok = draft.magic;
       draft = {};
       saveDraft();
       toast("Cita cambiada.");
@@ -2111,7 +2180,7 @@ async function calendar({ backTo, backLabel }) {
         staffDay = day;
         return go("equipo");
       }
-      go("booking/" + id);
+      go(tok ? `cita/${id}/${tok}` : "booking/" + id);
     } catch (err) {
       e.currentTarget.disabled = false;
       availCache.clear();
@@ -3727,19 +3796,22 @@ const BRANDS = { visa: "Visa", mastercard: "Mastercard", amex: "American Express
 const cardLabel = (c) => (c ? `${BRANDS[c.brand] || L("Tarjeta", "Card")} ···· ${c.last4}` : "");
 const isPending = (c) => c && ["requires_action", "requires_payment_method"].includes(c.status);
 
-const feePct = (s, kind) => Math.round((Number(s.price) || 0) * (kind === "late" ? catalog.rules.lateFeePct : catalog.rules.noShowFeePct)) / 100;
+// Lo que se cobra: un importe fijo (mínimo 0,50 €) si el estudio lo ha puesto, o el % del precio.
+const feePct = (s, kind) => {
+  const pct = kind === "late" ? catalog.rules.lateFeePct : catalog.rules.noShowFeePct,
+    fixed = Number(catalog.rules.noShowFeeEur) || 0;
+  return fixed > 0 && pct > 0 ? Math.max(0.5, fixed) : Math.round((Number(s.price) || 0) * pct) / 100;
+};
+const guaranteeLine = (s) => {
+  const fee = euro(Math.max(feePct(s, "noShow"), feePct(s, "late"))),
+    h = catalog.rules.cancelHours;
+  return L(`No se cobra nada ahora; si no vienes ni cancelas con ${h} h de antelación, se cobran ${fee}.`, `Nothing is charged now; if you don't show up or cancel at least ${h} h before, ${fee} is charged.`);
+};
 const pctText = (n) => (Number(n) >= 100 ? L("el precio entero", "the full price") : L(`el ${n} %`, `${n} %`));
 function guaranteeBox(s) {
-  const fee = euro(Math.max(feePct(s, "noShow"), feePct(s, "late")));
   return user?.card
-    ? `<div class="guarantee has"><span class="g-ic">${svg(ICONS.shieldCheck)}</span><div><strong>${L("Cita garantizada con", "Booking guaranteed with")} ${esc(cardLabel(user.card))}</strong><span>${L(
-        `No se cobra nada ahora. Solo si no vienes o cancelas con menos de ${catalog.rules.cancelHours} h se te pueden cobrar ${fee}.`,
-        `Nothing is charged now. Only if you don't show up or cancel less than ${catalog.rules.cancelHours} h before can you be charged ${fee}.`,
-      )}</span></div><button type="button" class="g-link" id="g-change">Cambiar</button></div>`
-    : `<div class="guarantee"><span class="g-ic">${svg(ICONS.card)}</span><div><strong>Tarjeta en garantía</strong><span>${L(
-        `Para reservar dejas una tarjeta. <b>No se cobra nada ahora</b>: solo si no vienes o cancelas con menos de ${catalog.rules.cancelHours} h se te pueden cobrar ${fee}. Se guarda en tu perfil y no la vuelves a poner.`,
-        `To book you leave a card. <b>Nothing is charged now</b>: only if you don't show up or cancel less than ${catalog.rules.cancelHours} h before can you be charged ${fee}. It's saved on your profile so you won't need to enter it again.`,
-      )}</span></div></div>`;
+    ? `<div class="guarantee has"><span class="g-ic">${svg(ICONS.shieldCheck)}</span><div><strong>${L("Cita garantizada con", "Booking guaranteed with")} ${esc(cardLabel(user.card))}</strong><span>${guaranteeLine(s)}</span></div><button type="button" class="g-link" id="g-change">Cambiar</button></div>`
+    : `<div class="guarantee"><span class="g-ic">${svg(ICONS.card)}</span><div><strong>${L("Tarjeta en garantía", "Card guarantee")}</strong><span>${guaranteeLine(s)} ${user ? L("Se guarda en tu perfil y no la vuelves a poner.", "It's saved on your profile so you won't need to enter it again.") : L("Puedes pagar con Apple Pay o Google Pay.", "You can use Apple Pay or Google Pay.")}</span></div></div>`;
 }
 
 let stripeP = null;
@@ -3771,6 +3843,23 @@ const fakeFields = () =>
       "Ending in <b>0002</b> the bank declines the charge; in <b>3155</b> the bank asks for confirmation. Any other goes through.",
     )}</p></div>`;
 
+// Formulario de Stripe para guardar una tarjeta: Apple Pay / Google Pay de un toque (si el móvil los tiene) y, debajo, la tarjeta.
+async function mountCardElements(stripe, elements, el, run) {
+  el.innerHTML = `<div class="ece-box" hidden></div><div class="pe-box"></div>`;
+  const box = el.querySelector(".ece-box");
+  const ece = elements.create("expressCheckout", { buttonHeight: 48, layout: { maxColumns: 1, maxRows: 2 } });
+  ece.on("ready", (ev) => {
+    if (!Object.values(ev.availablePaymentMethods || {}).some(Boolean)) return;
+    box.hidden = false;
+    box.insertAdjacentHTML("beforeend", `<p class="ece-or">${L("o con tarjeta", "or with a card")}</p>`);
+  });
+  ece.on("confirm", () => run());
+  ece.mount(box.insertBefore(Object.assign(document.createElement("div"), { className: "ece-btn" }), box.firstChild));
+  const pe = elements.create("payment", { layout: "tabs", wallets: { applePay: "never", googlePay: "never" } });
+  pe.mount(el.querySelector(".pe-box"));
+  await new Promise((r) => pe.on("ready", r));
+}
+
 // Hoja con el formulario de Stripe. Resuelve al terminar (true) o al cerrarla (false).
 function paySheet({ eyebrow, title, text, cta, mount, submit }) {
   return new Promise((resolve) => {
@@ -3792,11 +3881,8 @@ function paySheet({ eyebrow, title, text, cta, mount, submit }) {
     watch.observe(document.body, { childList: true });
     const btn = sh.el.querySelector("#pay-go"),
       err = sh.el.querySelector("#pay-err");
-    Promise.resolve(mount(sh.el.querySelector("#pay-mount")))
-      .then(() => (btn.disabled = false))
-      .catch((e) => (err.textContent = e.message));
-    sh.el.querySelector("#pay-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
+    // `run` hace lo mismo que el botón: lo usa también Apple Pay / Google Pay (Express Checkout).
+    const run = async () => {
       btn.disabled = true;
       err.textContent = "";
       try {
@@ -3808,6 +3894,13 @@ function paySheet({ eyebrow, title, text, cta, mount, submit }) {
         err.textContent = x.message;
         btn.disabled = false;
       }
+    };
+    Promise.resolve(mount(sh.el.querySelector("#pay-mount"), run))
+      .then(() => (btn.disabled = false))
+      .catch((e) => (err.textContent = e.message));
+    sh.el.querySelector("#pay-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      run();
     });
   });
 }
@@ -3863,14 +3956,11 @@ async function addCard(who = {}) {
     title: user?.card ? "Cambiar tarjeta" : "Añade tu tarjeta",
     text: "No se cobra nada ahora. Queda guardada en tu perfil para tus próximas citas y puedes quitarla cuando quieras.",
     cta: "Guardar tarjeta",
-    mount: async (el) => {
+    mount: async (el, run) => {
       if (setup.fake) return void (el.innerHTML = fakeFields());
       stripe = await loadStripe();
-      el.innerHTML = "";
       elements = stripe.elements({ clientSecret: setup.clientSecret, appearance: STRIPE_LOOK });
-      const pe = elements.create("payment", { layout: "tabs" });
-      pe.mount(el);
-      await new Promise((r) => pe.on("ready", r));
+      await mountCardElements(stripe, elements, el, run);
     },
     submit: async (sheetEl) => {
       let id = setup.id,
@@ -3891,8 +3981,8 @@ async function addCard(who = {}) {
 }
 
 // Pagar un cargo que el banco no dejó cobrar solo (confirmación o tarjeta rechazada).
-async function payPending(b) {
-  const r = await api(`bookings/${b.id}/pay`, {});
+async function payPending(b, base = `bookings/${b.id}`) {
+  const r = await api(`${base}/pay`, {});
   if (r.done) return toast("Ya estaba pagado. Gracias.");
   let stripe, elements;
   const ok = await paySheet({
@@ -3918,7 +4008,7 @@ async function payPending(b) {
             : await stripe.confirmPayment({ elements, redirect: "if_required", confirmParams: { return_url: location.href } });
         if (x.error) throw Error(x.error.message);
       }
-      const c = await api(`bookings/${b.id}/pay/check`, {});
+      const c = await api(`${base}/pay/check`, {});
       if (c.status !== "succeeded") throw Error("El pago aún no se ha completado. Prueba otra vez.");
     },
   });
@@ -3926,6 +4016,120 @@ async function payPending(b) {
     toast("Pago completado. Gracias.");
     render();
   }
+}
+
+// Tarjeta de quien reserva sin cuenta: el servidor crea el SetupIntent atado a su nombre y móvil y,
+// al reservar, lo comprueba. Devuelve {id, number?} para mandarlo en `POST book`, o null si lo cierra.
+let guestSetup = null;
+async function guestCardSheet(who, s) {
+  const setup = await api("card/setup", who);
+  let stripe, elements, result = null;
+  const ok = await paySheet({
+    eyebrow: L("Tarjeta en garantía", "Card guarantee"),
+    title: L("Garantiza tu cita", "Guarantee your booking"),
+    text: guaranteeLine(s),
+    cta: L("Guardar tarjeta y reservar", "Save card and book"),
+    mount: async (el, run) => {
+      if (setup.fake) return void (el.innerHTML = fakeFields());
+      stripe = await loadStripe();
+      elements = stripe.elements({ clientSecret: setup.clientSecret, appearance: STRIPE_LOOK });
+      await mountCardElements(stripe, elements, el, run);
+    },
+    submit: async (sheetEl) => {
+      let id = setup.id,
+        number;
+      if (setup.fake) number = sheetEl.querySelector("#fc-num").value;
+      else {
+        const r = await stripe.confirmSetup({ elements, redirect: "if_required", confirmParams: { return_url: location.href } });
+        if (r.error) throw Error(r.error.message);
+        id = r.setupIntent.id;
+      }
+      result = { id, number };
+    },
+  });
+  return ok ? result : null;
+}
+
+// Datos de quien reserva sin cuenta: nombre y móvil (correo opcional). Sin código ni contraseña.
+function guestDetails(s, p, summary) {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem("nova_guest") || "{}");
+  } catch {}
+  show(
+    back(`time/${draft.provider}`, "Cambiar hora") +
+      heading(L("Tus datos", "Your details"), L("Solo tu nombre y tu móvil. Sin cuenta ni contraseña.", "Just your name and mobile. No account, no password.")) +
+      summary +
+      `<form id="details" novalidate>
+        <label for="g-name">${L("Nombre", "Name")}</label>
+        <input id="g-name" name="name" autocomplete="name" required minlength="2" maxlength="60" value="${esc(saved.name || "")}">
+        <label for="g-phone">${L("Móvil", "Mobile")}</label>
+        <input id="g-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" required maxlength="22" placeholder="+34 600 000 000" value="${esc(saved.phone || "")}">
+        <label for="g-email">${L("Correo (opcional)", "Email (optional)")}</label>
+        <input id="g-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="120" value="${esc(saved.email || "")}">
+        <p class="muted">${L("Si lo pones, te mandamos la confirmación y el enlace para cambiar o cancelar la cita.", "If you add it, we'll send the confirmation and a link to change or cancel the booking.")}</p>
+        <div class="hp" aria-hidden="true"><label for="g-web">Web</label><input id="g-web" name="website" tabindex="-1" autocomplete="off"></div>
+        ${cardOn() ? guaranteeBox(s) : ""}
+        <button class="btn wide book-btn" type="submit">${cardOn() ? L("Añadir tarjeta y reservar", "Add card and book") : L("Confirmar reserva", "Confirm booking")}</button>
+        <p class="terms-note">${L(
+          `Al reservar aceptas las <a href="#condiciones" target="_blank">condiciones</a> y la <a href="#privacidad" target="_blank">privacidad</a>. Puedes cambiarla hasta ${catalog.rules.cancelHours} h antes.`,
+          `By booking you accept the <a href="#condiciones" target="_blank">terms</a> and the <a href="#privacidad" target="_blank">privacy policy</a>. You can change it up to ${catalog.rules.cancelHours} h before.`,
+        )}</p>
+        <p class="pay-note">${svg(ICONS.card)} ${cardOn() ? L("Ahora no se cobra nada. El servicio se paga en el local.", "Nothing is charged now. You pay at the shop.") : L("En el local puedes pagar en efectivo o con tarjeta.", "At the shop you can pay by cash or card.")}</p>
+        <p class="muted guest-login">${L("¿Ya tienes cuenta?", "Already have an account?")} <a href="#login/details">${L("Entra", "Sign in")}</a> ${L("para sumar puntos del Club.", "to earn Club points.")}</p>
+      </form>`,
+  );
+  onForm("details", async (d) => {
+    const name = String(d.name || "").trim(),
+      phone = String(d.phone || "").trim(),
+      email = String(d.email || "").trim();
+    if (name.length < 2) return toast(L("Pon tu nombre.", "Enter your name."));
+    if (phone.replace(/\D/g, "").length < 9) return toast(L("Revisa tu móvil.", "Check your mobile number."));
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return toast(L("Revisa tu correo o déjalo en blanco.", "Check your email or leave it blank."));
+    try {
+      localStorage.setItem("nova_guest", JSON.stringify({ name, phone, email }));
+    } catch {}
+    Object.assign(draft, { terms: true });
+    const slot = [draft.service, draft.provider, draft.date, draft.start].join("|");
+    if (draft.keyFor !== slot) Object.assign(draft, { key: newKey(), keyFor: slot });
+    saveDraft();
+    if (cardOn() && !guestSetup) {
+      guestSetup = await guestCardSheet({ name, phone, website: d.website }, s);
+      if (!guestSetup) return toast(L("Sin tarjeta en garantía no podemos guardar la cita.", "We can't save the booking without a card guarantee."));
+    }
+    const payload = { service: draft.service, provider: draft.provider, date: draft.date, start: draft.start, terms: true, key: draft.key, name, phone, ...(email ? { email } : {}), website: d.website || "", ...(guestSetup ? { setup: guestSetup } : {}) };
+    let r;
+    try {
+      for (let i = 0; ; i++) {
+        try {
+          r = await api("book", payload, { timeout: 20000 });
+          break;
+        } catch (err) {
+          if (!(err.network || err.data?.pending) || i >= 3) throw err;
+          if (!i) toast(L("La conexión va lenta. Seguimos intentándolo…", "The connection is slow. Still trying…"));
+          await new Promise((ok) => setTimeout(ok, 1500 * (i + 1)));
+        }
+      }
+    } catch (err) {
+      if (err.data?.setup) guestSetup = null; // la tarjeta no valió: se vuelve a pedir
+      // El estudio acaba de encender la garantía y esta pantalla tenía el catálogo viejo: se recarga y se pide la tarjeta.
+      if (err.status === 402 && err.data?.card && !err.data?.setup && !cardOn()) {
+        catalog = null;
+        catalogBust = true;
+        await loadCatalog();
+        return render();
+      }
+      if (err.status !== 409 || !err.data?.alternatives?.length) throw err;
+      availCache.clear();
+      return pickAlternative(err.data.alternatives);
+    }
+    availCache.clear();
+    guestSetup = null;
+    lastBooked = { id: r.id, manage: r.manage, contact: email, service: s, provider: (r.provider && provById(r.provider.id)) || r.provider || p, date: draft.date, start: draft.start };
+    draft = {};
+    saveDraft();
+    go("booked");
+  });
 }
 
 // Lluvia de confeti dorado al confirmar una cita (nada si el móvil pide menos movimiento).
@@ -4088,7 +4292,7 @@ function show(html) {
 async function render() {
   const id = ++renderId;
   let hash = location.hash.slice(1) || "home";
-  const bookStart = hash === "reservar" || hash === "servicios";
+  const bookStart = hash === "servicios";
   if (bookStart) hash = "home";
   const route = hash.split("/"),
     page = pages[route[0]] ? route[0] : "home",
@@ -4271,6 +4475,9 @@ function installCard() {
 }
 
 // Rutas «bonitas» que llevan a una pantalla (por si se comparten).
+// Enlaces directos: /reservar/<servicio>/<barbero> y /cita/<id>/<token> pasan al «#» (el token no vuelve a ir en la URL).
+const deep = location.pathname.match(/^\/(reservar|cita)\/([\w-]+(?:\/[\w-]+)?)\/?$/);
+if (deep && !location.hash) history.replaceState(null, "", `/#${deep[1]}/${deep[2]}`);
 const entry = { "/acceder": "login", "/mis-citas": "bookings", "/perfil": "profile", "/equipo": "equipo", "/reservar": "reservar", "/formacion": "formacion", "/productos": "productos", "/supply": "supply", "/privacidad": "privacidad", "/cookies": "cookies", "/condiciones": "condiciones", "/aviso-legal": "aviso-legal" }[location.pathname.replace(/\/$/, "")];
 if (entry && !location.hash) history.replaceState(null, "", "/#" + entry);
 
@@ -4300,9 +4507,7 @@ function scrollToServices() {
 // «Reservar» de la cabecera abre el flujo en la lista de servicios, no en la foto.
 $("#book-link").addEventListener("click", (e) => {
   e.preventDefault();
-  const hash = location.hash.slice(1);
-  if (hash === "reservar") return scrollToServices();
-  location.hash = "reservar";
+  go("reservar");
 });
 // ES / EN: se cambia el idioma y se repinta la pantalla en la que estás.
 $("#lang-btn").addEventListener("click", () => {

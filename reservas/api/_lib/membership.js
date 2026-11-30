@@ -233,6 +233,25 @@ async function emailFor(obj) {
   return a || b || String(obj.metadata?.email || obj.client_reference_id || "").toLowerCase() || "";
 }
 
+// Cobros por no presentarse: deja el estado del cargo de la cita (bk:<id>.charge) como dice Stripe.
+// Idempotente: un cobro ya `succeeded` (o devuelto) no se pisa nunca con un evento más viejo.
+const CHARGE_STATUS = { "payment_intent.succeeded": "succeeded", "payment_intent.payment_failed": "requires_payment_method", "payment_intent.requires_action": "requires_action" };
+export async function applyBookingCharge(type, o) {
+  const status = CHARGE_STATUS[type];
+  if (!status) return "ignorado";
+  const b = await getJSON("bk:" + String(o.metadata.booking).replace(/[^A-Za-z0-9]/g, ""));
+  if (!b?.charge || b.charge.pi !== o.id) return "sin-cargo";
+  if (["succeeded", "refunded"].includes(b.charge.status) || b.charge.status === status) return "sin-cambios";
+  const charge = {
+    ...b.charge,
+    status,
+    error: status === "succeeded" ? "" : o.last_payment_error?.message || b.charge.error || "",
+    ...(status === "succeeded" ? { paidAt: new Date().toLocaleDateString("en-CA", { timeZone: BUSINESS.tz }) } : {}),
+  };
+  await setJSON("bk:" + b.id, { ...b, charge });
+  return "falta:" + status;
+}
+
 // Aplica un evento ya verificado. Devuelve un texto corto de lo que hizo (para el registro y las pruebas).
 export async function applyEvent(ev) {
   const o = ev?.data?.object;
@@ -244,6 +263,8 @@ export async function applyEvent(ev) {
     if (ev.type === "checkout.session.expired") return "pedido:" + (await Shop.stripeExpired(o));
     return "ignorado";
   }
+  // Cobro de una falta (cita no presentada): lo trae su metadata.booking.
+  if (o.metadata?.booking && ev.type.startsWith("payment_intent.")) return applyBookingCharge(ev.type, o);
   const today = new Date().toLocaleDateString("en-CA", { timeZone: BUSINESS.tz });
   const email = await emailFor(o);
   if (!email) return "sin-cliente";
