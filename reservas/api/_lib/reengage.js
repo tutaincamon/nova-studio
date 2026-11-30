@@ -31,7 +31,7 @@ export const isDormant = (c, weeks) => !!(c.visits && c.since != null && c.since
 
 // ¿Toca avisarle? Dormido, con correo, sin haberse dado de baja y sin otro aviso (de cualquier canal) en las últimas N semanas.
 export function dormantDue(c, weeks, today) {
-  if (!isDormant(c, weeks) || !c.email || c.optout) return false;
+  if (!isDormant(c, weeks) || !c.email || c.optout || c.guest) return false; // `guest`: reservó sin cuenta, sin correo real
   return !c.contacted?.at || daysBetween(c.contacted.at, today) >= weeks * 7;
 }
 

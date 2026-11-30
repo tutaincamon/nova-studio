@@ -27,6 +27,10 @@
     {
       "source": "/(acceder|mis-citas|perfil|equipo|reservar|formacion|productos|supply|privacidad|cookies|condiciones|aviso-legal)",
       "destination": "/index.html"
+    },
+    {
+      "source": "/(reservar|cita)/:path*",
+      "destination": "/index.html"
     }
   ],
   "headers": [

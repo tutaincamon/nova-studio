@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { cmd, pipe, getJSON, setJSON, hgetall, usingMemory, scanKeys, dumpKeys, claim, hit } from "./_lib/store.js";
 import { SERVICES, PROVIDERS, RULES, BUSINESS, POINTS, MEDALS, REWARDS, COMMISSION, TRAINING, EXTRAS, PAY_METHODS, SHOP, MEMBERSHIP, RESUMEN, publicCatalog } from "./_lib/config.js";
 import * as T from "./_lib/time.js";
-import { codeMail, send, sendDetailed, shell, bookingLines, mailReady } from "./_lib/mail.js";
+import { codeMail, send, sendDetailed, sendSms, sendWhatsApp, shell, bookingLines, mailReady } from "./_lib/mail.js";
 import * as Card from "./_lib/stripe.js";
 import * as Sup from "./_lib/supply.js";
 import * as Shop from "./_lib/shop.js";
@@ -262,6 +262,7 @@ async function saveName(u, body) {
   await setJSON("user:" + u.email, u);
   if (oldRef && (await cmd("GET", "refcode:" + oldRef)) === u.email) await cmd("DEL", "refcode:" + oldRef);
   await pipe([...(by ? [["SADD", "refs:" + by, u.email]] : []), ["DEL", "contacts:list"]]);
+  if (phone) await indexPhone(u.email, phone);
   await rankTouch(u.email, by);
   return u;
 }
@@ -756,6 +757,8 @@ let NORMS = {
   cancelHours: RULES.cancelHours,
   lateFeePct: 100,
   noShowFeePct: 100,
+  guarantee: RULES.guarantee, // tarjeta en garantía al reservar (solo si hay claves de Stripe)
+  noShowFeeEur: RULES.noShowFeeEur, // importe fijo en € si no viene (0 = el % del precio)
   reminders: true, // correo el día antes de cada cita
   recurring: false, // los clientes pueden reservar citas que se repiten
   recurringMax: 6, // como mucho, cuántas citas de una vez
@@ -797,6 +800,7 @@ async function loadTeam() {
   if (savedNorms.lapseDays && savedNorms.dormantWeeks === undefined) savedNorms.dormantWeeks = R.weeksFromDays(savedNorms.lapseDays);
   delete savedNorms.lapseDays;
   NORMS = { ...NORMS0, ...savedNorms };
+  Card.setGuarantee(NORMS.guarantee);
 }
 const activeTeam = () => TEAM.filter((p) => p.active !== false);
 let SVCS = SERVICES;
@@ -816,12 +820,19 @@ const isOff = (p, date) => (p.off || []).some((r) => date >= r.from && date <= r
 // Quién sale en la agenda: el equipo en activo y quien ya no está pero tiene citas.
 const agendaTeam = (list) => TEAM.filter((p) => p.active !== false || list.some((b) => b.provider.id === p.id));
 // Lo que ve la caja de una cita: quién, qué y a qué hora; nada de contacto.
-const forCaja = ({ phone, email, note, charge, user, ...b }) => b;
+const forCaja = ({ phone, email, note, charge, user, cardRef, contact, ...b }) => b;
 // Colores de la agenda (como en Google Calendar, uno por barbero).
 const AGENDA_COLORS = ["azul", "rojo", "verde", "morado", "naranja", "rosa", "turquesa", "grafito"];
 const publicProvider = ({ hours, pinHash, commission, email, off, ...p }) => ({ ...p, off: (off || []).map(({ from, to }) => ({ from, to })) });
 // Lo que se cobra si no viene o si cancela con menos de `cancelHours` horas.
-const feeFor = (b, kind) => cents(((Number(b.service.price) || 0) * (kind === "late" ? NORMS.lateFeePct : NORMS.noShowFeePct)) / 100);
+// Con `noShowFeeEur` > 0 es un importe fijo (mínimo 0,50 €, lo que acepta Stripe); si no, el % del precio.
+// Si el dueño pone un 0 % para ese caso, no se cobra aunque haya importe fijo.
+const feeFor = (b, kind) => {
+  const pct = kind === "late" ? NORMS.lateFeePct : NORMS.noShowFeePct;
+  const fixed = Number(NORMS.noShowFeeEur) || 0;
+  if (fixed > 0 && pct > 0) return cents(Math.max(0.5, fixed));
+  return cents(((Number(b.service.price) || 0) * pct) / 100);
+};
 const lateCancel = (b) => T.minutesUntil(b.date, b.start) < NORMS.cancelHours * 60;
 
 // ── Agenda ─────────────────────────────────────────────────────────────────
@@ -995,34 +1006,175 @@ const shuffle = (a) => {
   return a;
 };
 
+// ── Reserva sin cuenta y enlace mágico ─────────────────────────────────────
+// Un cliente de paso reserva con nombre y móvil (correo opcional), sin código ni
+// contraseña. Si ya existe una cuenta con ese móvil o correo, la cita se apunta
+// ahí; si no, se crea una ficha mínima `guest: true` con un correo sintético
+// (g.<móvil>@guest.nova.local) que NUNCA recibe correo. Índice `phone:<dígitos>` → correo.
+const GUEST_DOMAIN = "guest.nova.local";
+const isGuestMail = (e) => String(e || "").toLowerCase().endsWith("@" + GUEST_DOMAIN);
+const guestMail = (digits) => `g.${digits}@${GUEST_DOMAIN}`;
+// Solo dígitos, con prefijo de país (un móvil de 9 cifras es de España: 34…).
+const phoneDigits = (s) => {
+  let d = String(s || "").replace(/\D/g, "");
+  if (d.startsWith("00")) d = d.slice(2);
+  return d.length === 9 ? "34" + d : d;
+};
+// A quién escribir: el correo real de la cuenta o el que dejó quien reservó sin cuenta.
+const mailTo = (b) => (b.email && !isGuestMail(b.email) ? b.email : b.contact || "");
+// El teléfono de una cuenta, para encontrarla luego por su móvil (no pisa a otra cuenta real).
+async function indexPhone(email, phone) {
+  const d = phoneDigits(phone);
+  if (d.length < 9 || !email) return;
+  const cur = await cmd("GET", "phone:" + d);
+  if (!cur || cur === email || isGuestMail(cur)) await cmd("SET", "phone:" + d, email);
+}
+// Valida lo que escribe quien reserva sin cuenta y busca si ya hay cuenta suya.
+async function guestWho(body) {
+  const name = clean(body.name, 60),
+    phone = clean(body.phone, 30),
+    email = normEmail(body.email);
+  if (name.length < 2) fail(400, "Pon tu nombre.");
+  if (!PHONE.test(phone) || phoneDigits(phone).length < 9) fail(400, "Revisa tu móvil.");
+  if (email && !EMAIL.test(email)) fail(400, "Revisa tu correo o déjalo en blanco.");
+  const digits = phoneDigits(phone);
+  const byMail = email ? await getJSON("user:" + email) : null;
+  const phoneOwner = (await cmd("GET", "phone:" + digits)) || "";
+  const acc = byMail || (phoneOwner ? await getJSON("user:" + phoneOwner) : null);
+  return { name, phone, digits, email, acc, phoneOwner };
+}
+// Deja la cuenta lista tras guardar la cita: rellena nombre y móvil vacíos (sin pisar nada) o crea la ficha mínima.
+async function saveGuest(who, b) {
+  let u = who.acc;
+  if (!u) {
+    u = { email: b.email, name: who.name, phone: who.phone, created: T.nowLocal().stamp, guest: true, ...(who.email ? { contact: who.email } : {}) };
+    await setJSON("user:" + u.email, u);
+    await pipe([["SADD", "users", u.email], ["DEL", "contacts:list"]]);
+  } else if ((!u.name && who.name) || (!u.phone && who.phone) || (u.guest && who.email && !u.contact)) {
+    // Si ese móvil es de otra cuenta (y esta se encontró por el correo), no se le copia: nada de fusionar.
+    const phoneFree = !who.phoneOwner || who.phoneOwner === u.email;
+    u = { ...u, name: u.name || who.name, phone: u.phone || (phoneFree ? who.phone : ""), ...(u.guest && who.email && !u.contact ? { contact: who.email } : {}) };
+    await setJSON("user:" + u.email, u);
+  }
+  if (u.phone) await indexPhone(u.email, u.phone);
+  return u;
+}
+// La tarjeta de quien reserva sin cuenta: el SetupIntent lo creó `card/setup` y
+// quedó atado a su cliente de Stripe (gsetup:<id>). Aquí se comprueba y se apunta en la CITA
+// (nunca en una cuenta ajena): solo esa cita queda garantizada con esa tarjeta.
+async function guestCard(setup) {
+  const id = String(setup?.id || "").slice(0, 80);
+  const rec = id && (await getJSON("gsetup:" + id));
+  if (!rec) fail(402, "Vuelve a poner la tarjeta para garantizar la cita.", { card: true, setup: true });
+  if (rec.card) return { customer: rec.customer, ...rec.card };
+  let card;
+  try {
+    card = await Card.finishSetup(id, rec.customer, setup.number);
+  } catch (e) {
+    fail(402, e.message, { card: true, setup: true });
+  }
+  await setJSON("gsetup:" + id, { ...rec, card }, "EX", 3600);
+  return { customer: rec.customer, ...card };
+}
+// Enlace mágico de la cita: HMAC del id con un secreto del servidor (MAGIC_LINK_SECRET, o uno
+// que se genera solo la primera vez y se guarda en la base de datos). Caduca 7 días tras la cita.
+let magicKey = "";
+async function magicSecret() {
+  if (process.env.MAGIC_LINK_SECRET) return process.env.MAGIC_LINK_SECRET;
+  if (magicKey) return magicKey;
+  let k = await cmd("GET", "secret:magic");
+  if (!k) {
+    await cmd("SET", "secret:magic", crypto.randomBytes(32).toString("hex"), "NX");
+    k = await cmd("GET", "secret:magic");
+  }
+  return (magicKey = k);
+}
+const magicSig = async (id) => crypto.createHmac("sha256", await magicSecret()).update("cita:" + id).digest("base64url");
+async function manageOf(id) {
+  const token = await magicSig(id);
+  return { token, path: `/cita/${id}/${token}` };
+}
+// La cita de un enlace mágico, o 404 (token malo) / 410 (caducado). Nunca enseña si el id existe.
+async function citaOf(req, params) {
+  await limit("cita:" + ip(req), 240, 3600);
+  const id = String(params.id || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 20);
+  const b = id && (await getJSON("bk:" + id));
+  const okTok = b && b.kind === "booking" && same(await magicSig(id), String(params.token || ""));
+  if (!okTok) fail(404, "Este enlace no es válido. Escríbenos y te ayudamos.");
+  if (T.minutesUntil(b.date, b.start) < -7 * 24 * 60) fail(410, "Este enlace ha caducado.");
+  return b;
+}
+// Lo único que ve quien abre el enlace: su cita, sin correo, teléfono ni datos de pago.
+const manageView = (b) => ({
+  id: b.id,
+  kind: b.kind,
+  service: b.service,
+  provider: b.provider,
+  date: b.date,
+  start: b.start,
+  end: b.end,
+  status: b.status,
+  attendance: b.attendance,
+  ...(b.late ? { late: true } : {}),
+  ...(b.waived ? { waived: true } : {}),
+  ...(b.series ? { series: true } : {}),
+  ...(b.membership ? { membership: b.membership } : {}),
+  ...((b.guarantee || b.cardRef) && { guarantee: { brand: (b.guarantee || b.cardRef).brand, last4: (b.guarantee || b.cardRef).last4 } }),
+  ...(b.charge ? { charge: { status: b.charge.status, kind: b.charge.kind, amount: b.charge.amount, brand: b.charge.brand, last4: b.charge.last4, error: b.charge.error || "" } } : {}),
+});
+// Un aviso al cliente por el canal que haya. HOY solo sale el correo (si hay Resend y correo real).
+// SMS y WhatsApp están preparados (ver sendSms / sendWhatsApp en _lib/mail.js): al elegir proveedor, solo hay que implementarlos.
+async function notifyCustomer(b, { email, sms, whatsapp } = {}) {
+  const out = {};
+  const to = mailTo(b);
+  if (email && to) out.email = await send(to, email.subject, email.title, email.html);
+  if (sms && b.phone) out.sms = await sendSms(b.phone, sms);
+  if (whatsapp && b.phone) out.whatsapp = await sendWhatsApp(b.phone, whatsapp);
+  return out;
+}
+
 // ── Reservar (cliente) ─────────────────────────────────────────────────────
 // Con barbero elegido o «sin preferencia» (provider = "any"): entonces se le da
 // al que tenga esa hora libre y menos trabajo ese día.
 async function bookNow(req, res, body) {
-  return bookFor(await currentUser(req), body, { from: ip(req) });
+  return bookFor(await currentUser(req), body, { from: ip(req), guest: true, base: publicBase(req) });
 }
 // La reserva de verdad, la misma para la web y para el asistente de IA (MCP):
 // `user` es la cuenta ya comprobada (sesión o token de asistente) y `from`, la
 // clave del límite de reservas (la IP en la web; el token en el asistente).
 // `via` apunta de dónde vino la cita; `body.note`, una nota opcional del cliente.
-async function bookFor(user, body, { from, via } = {}) {
+// Sin sesión (`guest: true`, solo la web): reserva con `name` y `phone` (y `email` opcional); ver guestWho.
+async function bookFor(user, body, { from, via, guest = false, base = "" } = {}) {
   const s = service(body.service);
   if (!s || s.consult || s.active === false) fail(400, "Ese servicio no se reserva por aquí.");
   const anyone = body.provider === "any",
     fixed = anyone ? null : provider(body.provider);
   if (!anyone && (!fixed || fixed.active === false || !canDo(s, fixed))) fail(400, "Ese barbero no hace este servicio.");
   if (!T.isDate(body.date) || !T.isTime(body.start)) fail(400, "Elige día y hora.");
-  // Para reservar hay que haber entrado con el código: la cita queda a nombre de
-  // una cuenta comprobada, y se usan su nombre y su teléfono (si lo tiene).
-  if (!user) fail(401, "Entra con tu correo para reservar. Te mandamos un código.");
-  const email = user.email,
-    name = clean(user.name),
-    phone = clean(user.phone, 30);
+  // Con sesión, la cita queda a nombre de esa cuenta (su nombre y su teléfono). Sin
+  // sesión (solo la web): nombre y móvil, y se asocia a la cuenta que ya tenga ese
+  // móvil o correo (el correo manda: nunca se fusionan dos cuentas).
+  if (!user && !guest) fail(401, "Entra con tu correo para reservar. Te mandamos un código.");
+  const who = user ? null : await guestWho(body);
+  const email = user ? user.email : who.acc?.email || guestMail(who.digits),
+    name = user ? clean(user.name) : who.name,
+    phone = user ? clean(user.phone, 30) : who.phone;
   if (!name) fail(400, "Falta tu nombre.");
   if (body.terms !== true) fail(400, "Tienes que aceptar las condiciones.");
-  // Con Stripe activado, toda cita online queda garantizada con una tarjeta.
-  if (Card.cardEnabled() && !user?.card) fail(402, "Añade una tarjeta para garantizar la cita.", { card: true });
+  // Con la garantía encendida (y Stripe listo), toda cita online queda garantizada con una tarjeta.
+  let gcard = null;
+  if (Card.cardEnabled()) {
+    if (user && !user.card) fail(402, "Añade una tarjeta para garantizar la cita.", { card: true });
+    if (!user) {
+      if (!body.setup?.id) fail(402, "Añade una tarjeta para garantizar la cita.", { card: true });
+      gcard = await guestCard(body.setup);
+    }
+  }
   await limit("book:" + from, 12, 3600);
+  if (who) {
+    await limit("bookg:" + from, 8, 3600, "Demasiadas reservas desde esta conexión. Prueba más tarde o escríbenos por WhatsApp.");
+    await limit("book:tel:" + who.digits, 5, 3600, "Ese móvil ya ha hecho varias reservas seguidas. Prueba en un rato o escríbenos por WhatsApp.");
+  }
   const note = clean(body.note, 200);
   // Una reserva a la vez por persona: dos pestañas pulsando a la vez no se saltan el máximo de citas.
   if ((await cmd("SET", "booking:" + email, "1", "NX", "EX", 20)) !== "OK") fail(429, "Ya estamos guardando otra reserva tuya. Un momento…");
@@ -1033,7 +1185,8 @@ async function bookFor(user, body, { from, via } = {}) {
       fail(400, `Ya tienes ${RULES.maxActive} citas pendientes. Cuando pase alguna podrás reservar otra.`);
 
     // Socio NOVA+: más días vista y, si el servicio está cubierto y le quedan cortes de ese periodo, la cita sale incluida.
-    const sub = await memberOf(email);
+    // (Sin sesión no hay membresía: tener el móvil de un socio no da sus cortes.)
+    const sub = user ? await memberOf(email) : null;
     const horizon = Math.max(RULES.daysAhead, M.isLive(sub, now.date) ? sub.plan?.daysAhead || 0 : 0);
     const cover = M.coverage(sub, s.id, body.date, mine, now.date);
     const cands = [];
@@ -1052,9 +1205,12 @@ async function bookFor(user, body, { from, via } = {}) {
       ...(anyone ? { anyBarber: true } : {}),
       ...(cover.included ? { membership: { included: true, plan: sub.plan.id, planName: sub.plan.name, from: cover.window.start, to: cover.window.end } } : {}),
       ...(user?.card ? { guarantee: { brand: user.card.brand, last4: user.card.last4, at: now.stamp } } : {}),
+      ...(who ? { guest: true, ...(who.email && who.email !== email ? { contact: who.email } : {}) } : {}),
+      ...(gcard ? { guarantee: { brand: gcard.brand, last4: gcard.last4, at: now.stamp }, cardRef: { customer: gcard.customer, pm: gcard.pm, brand: gcard.brand, last4: gcard.last4 } } : {}),
     };
     // «Añade algo para recoger en el local»: se aparta antes de guardar la cita (si no hay unidades, no se reserva nada).
-    let merch = await merchForBooking(user, body.merch);
+    // Solo con sesión, como siempre.
+    let merch = user ? await merchForBooking(user, body.merch) : null;
     let b = null;
     try {
       for (const { p } of cands) {
@@ -1079,23 +1235,33 @@ async function bookFor(user, body, { from, via } = {}) {
     const p = provider(b.provider.id);
     // Cita que se repite (si el dueño lo permite): cada 1-4 semanas, hasta recurringMax veces.
     let series = null;
-    if (body.repeat && NORMS.recurring) series = await makeSeries(b, s, p, body.repeat, NORMS.recurringMax, { email, name, phone, by: "client", ...(b.guarantee ? { guarantee: b.guarantee } : {}) });
+    if (user && body.repeat && NORMS.recurring) series = await makeSeries(b, s, p, body.repeat, NORMS.recurringMax, { email, name, phone, by: "client", ...(b.guarantee ? { guarantee: b.guarantee } : {}) });
 
     await cmd("HDEL", "wl:" + b.date, email); // ya tiene hora ese día: fuera de la lista de espera
+    if (who) await saveGuest(who, b);
+    const manage = await manageOf(b.id);
+    const link = (path) => (base ? base + path : "");
+    const maps = contactOut((await siteInfo()).contact).maps;
 
     await Promise.all([
-      send(
-        email,
-        `Cita reservada · ${T.niceDate(b.date)} ${b.start}`,
-        "Tu cita está reservada",
+      notifyCustomer(b, {
+        email: {
+          subject: `Cita reservada · ${T.niceDate(b.date)} ${b.start}`,
+          title: "Tu cita está reservada",
+          html:
         bookingLines(b, T.niceDate(b.date)) +
           (b.membership ? `<p style="margin:14px 0 0;font-size:14px"><b>Incluida en tu membresía ${htmlEsc(b.membership.planName)}</b>: no pagas nada en el local.</p>` : "") +
           (merch ? `<p style="margin:14px 0 0;font-size:14px"><b>NOVA Supply:</b> te lo guardamos para que lo recojas en la cita (${merch.items.map((l) => `${htmlEsc(l.nombre)} · ${htmlEsc(l.talla)}${l.cantidad > 1 ? " × " + l.cantidad : ""}`).join(", ")}). Total ${merch.total.toFixed(2).replace(".", ",")} € a pagar en el local.</p>` : "") +
-          `<p style="margin:14px 0 0;color:#64645e;font-size:13px">Puedes cambiarla o cancelarla desde la app hasta ${NORMS.cancelHours} h antes. Referencia ${b.id}.</p>`,
-      ),
+          (base
+            ? `<p style="margin:14px 0 0;font-size:14px"><a href="${link(manage.path)}">Cambiar o cancelar la cita</a> (sin contraseña, hasta ${NORMS.cancelHours} h antes)<br><a href="${link("/api/bookings/" + b.id + "/ics")}">Añadir al calendario</a>${maps ? ` · <a href="${htmlEsc(maps)}">Cómo llegar</a>` : ""}</p>`
+            : "") +
+          `<p style="margin:14px 0 0;color:#64645e;font-size:13px">Puedes cambiarla o cancelarla hasta ${NORMS.cancelHours} h antes. Referencia ${b.id}.</p>`,
+        },
+        // Aquí irán el SMS y el WhatsApp cuando haya proveedor (ver sendSms / sendWhatsApp).
+      }),
       notifySalon(b, "Nueva cita"),
     ]);
-    return { out: { id: b.id, series, provider: { id: b.provider.id, name: b.provider.name }, ...(merch ? { merch: Shop.viewFor(merch) } : {}), ...(b.membership ? { membership: { included: true, plan: b.membership.planName, left: cover.left - 1 } } : {}) }, booking: b };
+    return { out: { id: b.id, series, manage, provider: { id: b.provider.id, name: b.provider.name }, ...(merch ? { merch: Shop.viewFor(merch) } : {}), ...(b.membership ? { membership: { included: true, plan: b.membership.planName, left: cover.left - 1 } } : {}) }, booking: b };
   } finally {
     await cmd("DEL", "booking:" + email);
   }
@@ -1138,6 +1304,54 @@ async function cancelFor(b, { staff = false, series = false, host = "" } = {}) {
   for (const d of freed) await waitlistPing(d, host);
   // Cita incluida en la membresía: a tiempo, el corte se devuelve; tarde, se gasta.
   return { ok: true, late, fee: late ? feeFor(b, "late") : 0, ...(b.membership?.included ? { cutReturned: !late } : {}) };
+}
+
+// Pagar la falta que el banco no dejó cobrar solo (la misma lógica con sesión y con enlace mágico).
+async function payStart(b) {
+  if (!b.charge || b.charge.status === "succeeded") fail(400, "No hay nada pendiente de pago.");
+  const pi = await Card.readIntent(b.charge.pi);
+  if (!pi) fail(400, "Ese pago ya no existe. Escríbenos por WhatsApp.");
+  if (pi.status === "succeeded") {
+    await setJSON("bk:" + b.id, { ...b, charge: { ...b.charge, status: "succeeded", error: "", paidAt: T.nowLocal().stamp } });
+    return { done: true };
+  }
+  return { clientSecret: pi.clientSecret, status: pi.status, fake: Card.FAKE };
+}
+async function payCheck(b) {
+  if (Card.FAKE) Card.fakeComplete(b.charge.pi);
+  const pi = await Card.readIntent(b.charge.pi);
+  const charge = { ...b.charge, status: pi.status, error: pi.status === "succeeded" ? "" : pi.error, ...(pi.status === "succeeded" ? { paidAt: T.nowLocal().stamp } : {}) };
+  await setJSON("bk:" + b.id, { ...b, charge });
+  return { status: charge.status };
+}
+
+// Cambiar una cita de día u hora (la misma regla para la app, el panel y el enlace mágico).
+async function moveFor(b, body, { staff = false, host = "" } = {}) {
+  if (b.status !== "confirmed") fail(400, "Esta cita ya no está activa.");
+  if (!staff && lateCancel(b))
+    fail(400, `Quedan menos de ${NORMS.cancelHours} horas: para cambiarla, escríbenos por WhatsApp.`);
+  const s = service(b.service.id),
+    p = provider(b.provider.id);
+  if (!T.isDate(body.date) || !T.isTime(body.start)) fail(400, "Elige día y hora.");
+  const busy = await busyOf(p.id, monthOf(body.date), b.id);
+  const sub = await memberOf(b.email);
+  if (!freeTimes(p, s, body.date, busy, T.nowLocal(), horizonOf(sub), staff).includes(body.start))
+    fail(409, "Esa hora ya no está libre. Elige otra, por favor.");
+  // Una cita incluida en la membresía solo se mueve a un día donde siga cubierta (mismo periodo con cortes libres).
+  if (b.membership?.included && !staff) {
+    const mine = await bookingsByIds(await cmd("SMEMBERS", "ubk:" + b.email));
+    if (!M.coverage(sub, s.id, body.date, mine, T.nowLocal().date, b.id).included)
+      fail(400, "Ese día queda fuera de tu periodo de membresía o sin cortes libres. Elige un día dentro de tu mes o cancela esta cita.");
+  }
+  const moved = { ...b, date: body.date, start: body.start, end: T.toHHMM(T.toMin(body.start) + b.service.duration) };
+  if (b.membership?.included) {
+    const w = M.windowFor(sub, body.date);
+    if (w) moved.membership = { ...b.membership, from: w.start, to: w.end };
+  }
+  await moveTo(b, moved);
+  if (!staff) await notifySalon(moved, "Cita cambiada");
+  await waitlistPing(b.date, host);
+  return { ok: true };
 }
 
 // Las citas de un cliente: las próximas (de la más cercana a la más lejana) y las pasadas.
@@ -1339,6 +1553,7 @@ async function allClients() {
         status,
         contacted: contacts[i] ? JSON.parse(contacts[i]) : null,
         optout: !!optout[i],
+        guest: isGuestMail(e), // reservó sin cuenta: no tiene correo real
       };
     })
     .filter((c) => c.visits || c.next);
@@ -1394,7 +1609,7 @@ async function cronTick(req) {
     const noMail = !mailReady();
     const daytime = now.min >= 9 * 60 && now.min < 21 * 60;
     const todays = daytime ? await bookingsByIds(await cmd("SMEMBERS", "day:" + now.date)) : [];
-    const live = (b) => b.kind === "booking" && b.status === "confirmed" && b.email;
+    const live = (b) => b.kind === "booking" && b.status === "confirmed" && mailTo(b);
 
     // 1) Hoy, de 1 a 3 horas antes. No a quien reservó hace menos de 6 horas.
     if (!noMail && NORMS.remindSoon)
@@ -1405,7 +1620,7 @@ async function cronTick(req) {
         if (T.isDate(cd) && T.isTime(ct) && T.minutesUntil(cd, ct) > -360) continue;
         if (!(await once("soon:" + b.id, 2 * 86400))) continue;
         const ok = await send(
-          b.email,
+          mailTo(b),
           `Hoy a las ${b.start} con ${b.provider.name.split(" ")[0]}`,
           "Te esperamos hoy",
           bookingLines(b, "Hoy") +
@@ -1437,7 +1652,7 @@ async function cronTick(req) {
             ? `Sueles volver cada ${every % 7 ? every + " días" : every / 7 === 1 ? "semana" : every / 7 + " semanas"}: te tocaría hacia el ${htmlEsc(T.niceDate(T.addDays(b.date, every)))}.`
             : `Los buenos cortes se mantienen mejor si vuelves en 3 o 4 semanas.`;
           const ok = await send(
-            b.email,
+            mailTo(b),
             `Publi · ¿Ya sabes cuándo vuelves${first ? ", " + first : ""}?`,
             `Gracias por venir${first ? ", " + first : ""}`,
             `<p style="margin:0 0 12px">Esperamos que ${htmlEsc(barber)} te haya dejado como querías.</p>
@@ -1463,7 +1678,7 @@ async function cronTick(req) {
         for (const b of await bookingsByIds(await cmd("SMEMBERS", "day:" + tomorrow))) {
           if (b.date !== tomorrow || !live(b) || b.reminded || !(await once("reminded:" + b.id, 3 * 86400))) continue;
           const ok = await send(
-            b.email,
+            mailTo(b),
             `Mañana tienes cita · ${b.start} con ${b.provider.name.split(" ")[0]}`,
             "Te esperamos mañana",
             bookingLines(b, T.niceDate(b.date)) +
@@ -2262,7 +2477,7 @@ const MCP_TOOLS = [
       const r = await bookFor(
         user,
         { service: a.service_id, provider: a.barber_id || "any", date: a.date, start: a.time, terms: true, note: a.note },
-        { from: "ast:" + ctx.account.id, via: "asistente" },
+        { from: "ast:" + ctx.account.id, via: "asistente", base },
       );
       const b = bookingOut(r.booking);
       return {
@@ -2497,6 +2712,8 @@ const routes = {
         cancelHours: NORMS.cancelHours,
         lateFeePct: NORMS.lateFeePct,
         noShowFeePct: NORMS.noShowFeePct,
+        noShowFeeEur: NORMS.noShowFeeEur,
+        guarantee: !!NORMS.guarantee,
         recurring: NORMS.recurring,
         recurringMax: NORMS.recurringMax,
         // Mientras dure el paso desde Booksy: desde qué día se reserva aquí y adónde ir para antes.
@@ -2666,6 +2883,9 @@ const routes = {
   // conexión y vuelve a mandar lo mismo, se le contesta con la cita que ya se
   // guardó, en vez de «esa hora ya no está libre» (la había ocupado él mismo).
   "POST book": async ({ req, res, body }) => {
+    // Trampa para bots: el campo «website» (o «hp») va oculto; si llega relleno, se responde como si
+    // hubiera ido bien, pero no se reserva nada ni se avisa de por qué.
+    if (String(body.website || body.hp || "").trim()) return { id: "N" + crypto.randomBytes(4).toString("hex").toUpperCase().slice(0, 7), provider: { id: "any", name: "" }, series: null };
     const idem = /^[A-Za-z0-9_-]{16,64}$/.test(String(body.key || "")) ? "idem:" + body.key : null;
     if (idem) {
       const prev = await getJSON(idem);
@@ -2765,31 +2985,7 @@ const routes = {
     const u = await currentUser(req),
       staff = canManage(await staffOf(req), b?.provider.id);
     if (!b || !((u && u.email === b.email) || staff)) fail(404, "No encontramos esa cita.");
-    if (b.status !== "confirmed") fail(400, "Esta cita ya no está activa.");
-    if (!staff && lateCancel(b))
-      fail(400, `Quedan menos de ${NORMS.cancelHours} horas: para cambiarla, escríbenos por WhatsApp.`);
-    const s = service(b.service.id),
-      p = provider(b.provider.id);
-    if (!T.isDate(body.date) || !T.isTime(body.start)) fail(400, "Elige día y hora.");
-    const busy = await busyOf(p.id, monthOf(body.date), b.id);
-    const sub = await memberOf(b.email);
-    if (!freeTimes(p, s, body.date, busy, T.nowLocal(), horizonOf(sub), !!staff).includes(body.start))
-      fail(409, "Esa hora ya no está libre. Elige otra, por favor.");
-    // Una cita incluida en la membresía solo se mueve a un día donde siga cubierta (mismo periodo con cortes libres).
-    if (b.membership?.included && !staff) {
-      const mine = await bookingsByIds(await cmd("SMEMBERS", "ubk:" + b.email));
-      if (!M.coverage(sub, s.id, body.date, mine, T.nowLocal().date, b.id).included)
-        fail(400, "Ese día queda fuera de tu periodo de membresía o sin cortes libres. Elige un día dentro de tu mes o cancela esta cita.");
-    }
-    const moved = { ...b, date: body.date, start: body.start, end: T.toHHMM(T.toMin(body.start) + b.service.duration) };
-    if (b.membership?.included) {
-      const w = M.windowFor(sub, body.date);
-      if (w) moved.membership = { ...b.membership, from: w.start, to: w.end };
-    }
-    await moveTo(b, moved);
-    if (!staff) await notifySalon(moved, "Cita cambiada");
-    await waitlistPing(b.date, hostOf(req));
-    return { ok: true };
+    return moveFor(b, body, { staff: !!staff, host: hostOf(req) });
   },
 
   // ── Socio NOVA+ ─────────────────────────────────────────────────────────
@@ -3088,6 +3284,7 @@ const routes = {
     if (!name) fail(400, "Falta tu nombre.");
     if (phone && !PHONE.test(phone)) fail(400, "Revisa tu teléfono.");
     await setJSON("user:" + u.email, { ...u, name, phone });
+    if (phone) await indexPhone(u.email, phone);
     await rankTouch(u.email); // el nombre del ranking y la medalla de perfil completo
     return { ok: true };
   },
@@ -3095,11 +3292,24 @@ const routes = {
   // ── Tarjeta en garantía ─────────────────────────────────────────────────
   // Paso 1: prepara el formulario de Stripe. Se guarda en el perfil de la
   // cuenta (para reservar ya hay que haber entrado con el código).
-  "POST card/setup": async ({ req }) => {
+  "POST card/setup": async ({ req, body }) => {
     if (!Card.cardEnabled()) fail(400, "Ahora mismo no hace falta tarjeta.");
-    await limit("cardsetup:" + ip(req), 10, 3600);
     let u = await currentUser(req);
-    if (!u) fail(401, "Entra en tu cuenta.");
+    if (!u) {
+      // Sin cuenta: se crea el cliente de Stripe al vuelo y el SetupIntent queda atado a él (gsetup:<id>);
+      // `POST book` lo confirma. Tope por conexión para no dejar SetupIntents huérfanos.
+      await limit("cardsetup:g:" + ip(req), 6, 3600, "Demasiados intentos con la tarjeta. Prueba más tarde.");
+      if (String(body?.website || body?.hp || "").trim()) fail(400, "No se ha podido preparar la tarjeta.");
+      const name = clean(body?.name, 60),
+        phone = clean(body?.phone, 30);
+      if (name.length < 2) fail(400, "Pon tu nombre.");
+      if (!PHONE.test(phone) || phoneDigits(phone).length < 9) fail(400, "Revisa tu móvil.");
+      const customer = await Card.guestCustomer({ name, phone });
+      const si = await Card.createSetup(customer);
+      await setJSON("gsetup:" + si.id, { customer }, "EX", 3600);
+      return { ...si, fake: Card.FAKE };
+    }
+    await limit("cardsetup:" + ip(req), 10, 3600);
     if (!u.stripe) {
       u = { ...u, stripe: await Card.ensureCustomer(u) };
       await setJSON("user:" + u.email, u);
@@ -3146,25 +3356,41 @@ const routes = {
     const b = await getJSON("bk:" + params.id);
     const u = await currentUser(req);
     if (!b || !u || u.email !== b.email) fail(404, "No encontramos esa cita.");
-    if (!b.charge || b.charge.status === "succeeded") fail(400, "No hay nada pendiente de pago.");
-    const pi = await Card.readIntent(b.charge.pi);
-    if (!pi) fail(400, "Ese pago ya no existe. Escríbenos por WhatsApp.");
-    if (pi.status === "succeeded") {
-      await setJSON("bk:" + b.id, { ...b, charge: { ...b.charge, status: "succeeded", error: "", paidAt: T.nowLocal().stamp } });
-      return { done: true };
-    }
-    return { clientSecret: pi.clientSecret, status: pi.status, fake: Card.FAKE };
+    return payStart(b);
   },
 
   "POST bookings/:id/pay/check": async ({ req, params }) => {
     const b = await getJSON("bk:" + params.id);
     const u = await currentUser(req);
     if (!b || !u || u.email !== b.email || !b.charge) fail(404, "No encontramos esa cita.");
-    if (Card.FAKE) Card.fakeComplete(b.charge.pi);
-    const pi = await Card.readIntent(b.charge.pi);
-    const charge = { ...b.charge, status: pi.status, error: pi.status === "succeeded" ? "" : pi.error, ...(pi.status === "succeeded" ? { paidAt: T.nowLocal().stamp } : {}) };
-    await setJSON("bk:" + b.id, { ...b, charge });
-    return { status: charge.status };
+    return payCheck(b);
+  },
+
+  // ── Enlace mágico de la cita (sin cuenta) ───────────────────────────────
+  // /cita/<id>/<token>: ver, cambiar, cancelar y, si el banco lo pide, confirmar el pago de la falta.
+  "GET cita/:id/:token": async ({ req, params }) => {
+    const b = await citaOf(req, params);
+    const mins = T.minutesUntil(b.date, b.start);
+    const open = b.status === "confirmed" && mins > 0;
+    return {
+      booking: manageView(b),
+      canChange: open && mins >= NORMS.cancelHours * 60,
+      canCancel: open,
+      late: open && mins < NORMS.cancelHours * 60,
+      lateFee: feeFor(b, "late"),
+      past: mins < 0,
+    };
+  },
+  "POST cita/:id/:token/cancel": async ({ req, params, body }) => cancelFor(await citaOf(req, params), { staff: false, series: body?.series === true, host: hostOf(req) }),
+  "POST cita/:id/:token/move": async ({ req, params, body }) => {
+    const b = await citaOf(req, params);
+    return moveFor(b, body, { staff: false, host: hostOf(req) });
+  },
+  "POST cita/:id/:token/pay": async ({ req, params }) => payStart(await citaOf(req, params)),
+  "POST cita/:id/:token/pay/check": async ({ req, params }) => {
+    const b = await citaOf(req, params);
+    if (!b.charge) fail(404, "No hay nada pendiente de pago.");
+    return payCheck(b);
   },
 
   // Entrar o darse de alta, que es lo mismo: se pone el correo, llega un código
@@ -3268,7 +3494,7 @@ const routes = {
     return {
       date,
       providers: agendaTeam(list).map((p) => ({ id: p.id, name: p.name, color: p.color || "", hours: isOff(p, date) ? [] : p.hours?.[T.weekday(date)] || [], off: isOff(p, date) ? (p.off || []).find((r) => date >= r.from && date <= r.to) : null })),
-      bookings: list.map((b) => (me.caja ? forCaja(b) : b.email ? { ...b, strikes: info.strikes[b.email] || 0, card: !!info.card[b.email] } : b)),
+      bookings: list.map((b) => (me.caja ? forCaja(b) : b.email ? { ...b, strikes: info.strikes[b.email] || 0, card: !!info.card[b.email] || !!b.cardRef } : b)),
       cardEnabled: Card.cardEnabled(),
       now: T.nowLocal().stamp,
       alerts: me.owner ? await ownerAlerts() : [],
@@ -3299,7 +3525,7 @@ const routes = {
         color: p.color || "",
         days: Object.fromEntries(dates.map((d) => [d, isOff(p, d) ? { off: (p.off || []).find((r) => d >= r.from && d <= r.to)?.note || true, hours: [] } : { hours: p.hours?.[T.weekday(d)] || [] }])),
       })),
-      bookings: list.map((b) => (me.caja ? forCaja(b) : b.email ? { ...b, strikes: info.strikes[b.email] || 0, card: !!info.card[b.email] } : b)),
+      bookings: list.map((b) => (me.caja ? forCaja(b) : b.email ? { ...b, strikes: info.strikes[b.email] || 0, card: !!info.card[b.email] || !!b.cardRef } : b)),
       cardEnabled: Card.cardEnabled(),
       now: T.nowLocal().stamp,
     };
@@ -3707,31 +3933,34 @@ const routes = {
     if (kind === "absent" && !isPast(b, T.nowLocal())) fail(400, "Aún no ha llegado la hora de la cita.");
     if (b.waived) fail(400, "Ya se decidió no cobrarla.");
     if (b.charge && b.charge.status !== "requires_payment_method") fail(400, "Esta falta ya está cobrada o pendiente de que el cliente la confirme.");
+    // La tarjeta de esa cita (reserva sin cuenta) o la de la cuenta del cliente.
     const u = b.email && (await getJSON("user:" + b.email));
-    if (!u?.card || !u.stripe) fail(400, "Este cliente no tiene tarjeta guardada. Habla con él por WhatsApp.");
+    const ref = b.cardRef || (u?.card && u.stripe ? { customer: u.stripe, pm: u.card.pm, brand: u.card.brand, last4: u.card.last4 } : null);
+    if (!ref) fail(400, "Este cliente no tiene tarjeta guardada. Habla con él por WhatsApp.");
     const amount = Math.round(feeFor(b, kind) * 100);
     if (amount < 50) fail(400, kind === "late" ? "Con las normas actuales, cancelar tarde no se cobra." : "Este servicio no tiene precio para cobrar.");
     if ((await cmd("SET", "chargelock:" + b.id, me.id, "NX", "EX", 60)) !== "OK") fail(429, "Ya se está cobrando…");
     try {
       const tries = (b.charge?.tries || 0) + 1;
       const r = await Card.chargeOffSession({
-        customer: u.stripe,
-        pm: u.card.pm,
+        customer: ref.customer,
+        pm: ref.pm,
         amount,
         description: `NOVA Studio · ${kind === "late" ? "Cancelación tardía" : "No presentado"} · ${b.service.name} ${b.date} ${b.start}`,
         metadata: { booking: b.id, barber: b.provider.id, by: me.id },
         idem: `noshow-${b.id}-${tries}`,
       });
-      const charge = { ...r, kind, amount: amount / 100, brand: u.card.brand, last4: u.card.last4, tries, at: T.nowLocal().stamp, by: me.id };
+      const charge = { ...r, kind, amount: amount / 100, brand: ref.brand, last4: ref.last4, tries, at: T.nowLocal().stamp, by: me.id };
       await setJSON("bk:" + b.id, { ...b, charge });
       if (r.status !== "succeeded") {
         const host = req.headers.host ? `https://${req.headers.host}` : "";
+        const where = b.guest || isGuestMail(b.email) ? `${host}${(await manageOf(b.id)).path}` : `${host}/#booking/${b.id}`;
         await send(
-          b.email,
+          mailTo(b),
           `Pago pendiente · cita del ${T.niceDate(b.date)}`,
           "Tienes un pago pendiente",
           `<p style="margin:0 0 12px">${kind === "late" ? `Cancelaste tu cita de ${htmlEsc(b.service.name)} del ${T.niceDate(b.date)} a las ${b.start} con menos de ${NORMS.cancelHours} horas` : `No viniste a tu cita de ${htmlEsc(b.service.name)} del ${T.niceDate(b.date)} a las ${b.start} y no la cancelaste a tiempo`}, así que según las condiciones que aceptaste se cobran ${amount / 100} €.</p>
-           <p style="margin:0 0 12px">Tu banco no ha dejado hacer el cobro automático. Puedes completarlo desde la app${host ? `: <a href="${host}/#booking/${b.id}">${host}/#booking/${b.id}</a>` : "."}</p>`,
+           <p style="margin:0 0 12px">Tu banco no ha dejado hacer el cobro automático. Puedes completarlo desde la app${host ? `: <a href="${where}">${where}</a>` : "."}</p>`,
         ).catch(() => {});
       }
       return { charge };
@@ -3779,7 +4008,7 @@ const routes = {
     const cards = await strikesAndCards(list.map((b) => b.email));
     return {
       month,
-      list: list.map((b) => ({ ...b, card: !!cards.card[b.email], strikes: cards.strikes[b.email] || 0, fee: feeFor(b, b.late ? "late" : "absent") })),
+      list: list.map((b) => ({ ...b, card: !!cards.card[b.email] || !!b.cardRef, strikes: cards.strikes[b.email] || 0, fee: feeFor(b, b.late ? "late" : "absent") })),
       charged: cents(list.reduce((a, b) => a + (b.charge?.status === "succeeded" ? b.charge.amount : 0), 0)),
       pending: cents(list.reduce((a, b) => a + (b.charge && b.charge.status !== "succeeded" && b.charge.status !== "refunded" ? b.charge.amount : 0), 0)),
       uncharged: list.filter((b) => !b.charge && !b.waived).length,
@@ -4857,7 +5086,7 @@ const routes = {
   "GET staff/rules": async ({ req }) => {
     await needStaff(req);
     const [last, daily] = await cmd("MGET", "cronlast", "crondaily");
-    return { ...NORMS, mail: mailReady(), sim: simMail(), reviewSource: (await reviewLink()).source, cron: !ON_VERCEL || !!process.env.CRON_SECRET, lastCron: last ? JSON.parse(last) : null, lastDaily: daily ? JSON.parse(daily) : null };
+    return { ...NORMS, cardAvailable: Card.cardAvailable(), mail: mailReady(), sim: simMail(), reviewSource: (await reviewLink()).source, cron: !ON_VERCEL || !!process.env.CRON_SECRET, lastCron: last ? JSON.parse(last) : null, lastDaily: daily ? JSON.parse(daily) : null };
   },
   "POST staff/rules": async ({ req, body }) => {
     const me = await needStaff(req);
@@ -4873,6 +5102,11 @@ const routes = {
     if (has("cancelHours")) norms.cancelHours = num(body.cancelHours, 0, 168, "Pon entre 0 y 168 horas.");
     if (has("lateFeePct")) norms.lateFeePct = num(body.lateFeePct, 0, 100, "El cobro por cancelar tarde va de 0 a 100 %.");
     if (has("noShowFeePct")) norms.noShowFeePct = num(body.noShowFeePct, 0, 100, "El cobro por no venir va de 0 a 100 %.");
+    if (has("noShowFeeEur")) {
+      const n = Number(String(body.noShowFeeEur ?? "").replace(",", "."));
+      if (!Number.isFinite(n) || n < 0 || n > 200) fail(400, "El importe fijo va de 0 a 200 € (0 = usar el % del precio).");
+      norms.noShowFeeEur = Math.round(n * 100) / 100;
+    }
     if (has("recurringMax")) norms.recurringMax = num(body.recurringMax, 2, 12, "Las citas seguidas van de 2 a 12.");
     try {
       if (has("dormantWeeks")) norms.dormantWeeks = R.weeksOf(body.dormantWeeks);
@@ -4882,6 +5116,10 @@ const routes = {
       fail(400, e.message);
     }
     delete norms.lapseDays;
+    if (has("guarantee")) {
+      if (body.guarantee === true && !Card.cardAvailable()) fail(400, "Para pedir tarjeta hacen falta antes las claves de Stripe (STRIPE_SECRET_KEY y STRIPE_PUBLISHABLE_KEY).");
+      norms.guarantee = body.guarantee === true;
+    }
     for (const k of ["reminders", "recurring", "winbackAuto", "remindSoon", "reviews", "dailyClose", "waitlist"]) if (has(k)) norms[k] = body[k] === true;
     if (has("reviewUrl")) {
       const u = clean(body.reviewUrl, 400);

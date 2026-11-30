@@ -2193,3 +2193,14 @@ main:has(.ag-wide) { max-width: 1180px; }
 .sup-promo-row { margin: 0 0 8px; }
 .of-box { margin: 14px 0; }
 .of-line { margin: 4px 0; }
+
+/* Reserva rápida: hoy y mañana, datos de invitado, Apple Pay / Google Pay */
+.quick-days { display: grid; gap: 4px; margin: 6px 0 0; }
+.quick-day .times-title small { font-size: 13px; font-weight: 600; color: var(--muted); margin-left: 6px; }
+.quick-empty { margin: 4px 0 10px; font-size: 14px; color: var(--muted); }
+.hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+.ece-box { margin: 0 0 14px; }
+.ece-box[hidden] { display: none; }
+.ece-or { margin: 12px 0 0; text-align: center; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+.booked-mail { margin: 10px 0 0; text-align: center; }
+.guest-login { margin-top: 14px; text-align: center; }

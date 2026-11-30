@@ -2126,7 +2126,12 @@ function prendaSheet(p, r) {
 // Dentro de la ficha de una cita marcada «No vino»: cobrar el servicio en la
 // tarjeta que el cliente dejó en garantía, y ver cómo ha ido el cobro.
 // Lo que se cobra según las normas que puso el dueño (100 % = el servicio entero).
-const feeOf = (b) => b.fee ?? Math.round((Number(b.service.price) || 0) * (b.late ? catalog.rules.lateFeePct : catalog.rules.noShowFeePct)) / 100;
+const feeOf = (b) => {
+  if (b.fee != null) return b.fee;
+  const pct = b.late ? catalog.rules.lateFeePct : catalog.rules.noShowFeePct,
+    fixed = Number(catalog.rules.noShowFeeEur) || 0;
+  return fixed > 0 && pct > 0 ? Math.max(0.5, fixed) : Math.round((Number(b.service.price) || 0) * pct) / 100;
+};
 
 function staffCharge(b) {
   const late = b.status === "canceled" && b.late;
@@ -2143,13 +2148,13 @@ function staffCharge(b) {
     }</div>`;
   if (c?.status === "refunded") return `<div class="chg"><strong>Cobro devuelto</strong><span>Se le devolvieron ${euro(c.amount)}.</span></div>`;
   if (c?.status === "requires_action")
-    return `<div class="chg wait"><strong>⏳ Pendiente de que el cliente lo confirme</strong><span>Su banco pide confirmación. Le hemos avisado: lo verá en «Mis citas» al entrar en la app.</span></div>`;
+    return `<div class="chg wait"><strong>⏳ Pendiente de que el cliente lo confirme</strong><span>Su banco pide confirmación. Le hemos avisado por correo: lo confirma desde su cita (con cuenta, en «Mis citas»; sin cuenta, con el enlace de su cita).</span></div>`;
   const past = new Date(`${b.date}T${b.start}:00`) < salonDate();
   if (!late && !past) return `<p class="muted chg-hint">Cuando pase la hora de la cita podrás cobrarle la falta.</p>`;
   if (!b.card) return `<div class="chg"><strong>${esc(why)} · sin tarjeta guardada</strong><span>Este cliente no dejó tarjeta (cita apuntada a mano o de antes). Habla con él por WhatsApp.</span>${forgive}</div>`;
   return `<div class="chg${c ? " bad" : ""}">${
     c ? `<strong>✗ No se pudo cobrar</strong><span>${esc(c.error || "El banco rechazó el cobro.")}</span>` : `<strong>${esc(why)}</strong><span>Según las condiciones que aceptó se le pueden cobrar ${price}. Tú decides: si tuvo un motivo justificado, no lo cobres.</span>`
-  }<button type="button" class="btn wide" id="chg-go">${c ? "Reintentar" : "Cobrar"} ${price}</button>${forgive}</div>`;
+  }<button type="button" class="btn wide" id="chg-go">${c ? "Reintentar" : late ? "Cobrar cancelación tardía" : "Cobrar no presentado"} ${price}</button>${forgive}</div>`;
 }
 
 function bindStaffCharge(sh, b) {

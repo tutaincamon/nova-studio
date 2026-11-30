@@ -55,8 +55,13 @@ export const RULES = {
   step: 30, // cada cuántos minutos empieza una hora libre para el cliente (10:00, 10:30, 11:00…)
   leadMinutes: 15, // antelación mínima para reservar
   daysAhead: 60, // hasta cuántos días vista se puede reservar
-  cancelHours: 24, // hasta cuántas horas antes se cambia o cancela desde la app
+  cancelHours: Math.min(168, Math.max(0, Number(process.env.CANCEL_HOURS) || 24)), // hasta cuántas horas antes se cambia o cancela desde la app (variable CANCEL_HOURS para cambiarlo)
   maxActive: 3, // citas futuras a la vez por cliente
+  // Garantía con tarjeta: apagada por defecto. Con CARD_GUARANTEE=1 (y claves de Stripe) toda
+  // reserva online deja una tarjeta; el dueño la enciende o apaga también desde las normas.
+  guarantee: process.env.CARD_GUARANTEE === "1",
+  // Importe FIJO en euros si no viene o cancela tarde (NO_SHOW_FEE_EUR=10). 0 = se usa el porcentaje del precio.
+  noShowFeeEur: Math.max(0, Number(String(process.env.NO_SHOW_FEE_EUR || "0").replace(",", ".")) || 0),
 };
 
 // Servicios. `consult: true` = no se reserva aquí, se habla por WhatsApp.

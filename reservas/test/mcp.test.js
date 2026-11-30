@@ -195,7 +195,8 @@ describe("servidor MCP", { concurrency: 1 }, () => {
     assert.equal(anon.result.isError, true);
     assert.match(anon.text, /request_login_code/);
 
-    // Sin tarjeta en garantía (Stripe de prueba activo): no se salta la regla, manda a la web.
+    // Con la garantía encendida (y Stripe de prueba activo): sin tarjeta no se salta la regla, manda a la web.
+    await setJSON("norms", { guarantee: true });
     const card = await tool("create_booking", args, { ip, headers: bearer(token) });
     assert.equal(card.result.isError, true);
     assert.equal(card.result.structuredContent.need_card, true);

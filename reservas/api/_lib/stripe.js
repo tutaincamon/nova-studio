@@ -17,8 +17,14 @@ import crypto from "node:crypto";
 const KEY = process.env.STRIPE_SECRET_KEY || "";
 const PK = process.env.STRIPE_PUBLISHABLE_KEY || "";
 export const FAKE = !KEY && !process.env.VERCEL;
-export const cardEnabled = () => (!!KEY && !!PK) || FAKE;
-export const cardPublic = () => ({ enabled: cardEnabled(), pk: FAKE ? "" : PK, fake: FAKE });
+// «Disponible» = hay claves reales (o el modo prueba local). «Activada» = además
+// la garantía está encendida (RULES.guarantee / CARD_GUARANTEE / normas del dueño):
+// solo entonces la app pide tarjeta al reservar. Sin garantía no se pide nada.
+let guarantee = false;
+export const setGuarantee = (on) => void (guarantee = !!on);
+export const cardAvailable = () => (!!KEY && !!PK) || FAKE;
+export const cardEnabled = () => cardAvailable() && guarantee;
+export const cardPublic = () => ({ enabled: cardEnabled(), available: cardAvailable(), pk: FAKE ? "" : PK, fake: FAKE });
 
 class StripeError extends Error {}
 
@@ -69,13 +75,20 @@ export async function ensureCustomer(u) {
   return c.id;
 }
 
+// Cliente de Stripe para quien reserva sin cuenta (sin correo real: solo nombre y móvil).
+export async function guestCustomer({ name, phone }) {
+  if (FAKE) return fid("cus");
+  const c = await call("POST", "customers", { name: name || undefined, phone: phone || undefined, metadata: { app: "nova-reservas", guest: "1" } }, "cus-g-" + crypto.randomBytes(8).toString("hex"));
+  return c.id;
+}
+
 export async function createSetup(customer) {
   if (FAKE) {
     const id = fid("seti");
     fakeSetups.set(id, { id, customer, status: "requires_payment_method" });
     return { id, clientSecret: id + "_secret" };
   }
-  const si = await call("POST", "setup_intents", { customer, usage: "off_session", payment_method_types: ["card"], metadata: { app: "nova-reservas" } });
+  const si = await call("POST", "setup_intents", { customer, usage: "off_session", automatic_payment_methods: { enabled: true }, metadata: { app: "nova-reservas" } });
   return { id: si.id, clientSecret: si.client_secret };
 }
 
