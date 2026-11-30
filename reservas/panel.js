@@ -218,12 +218,33 @@ const agDayOf = (r, date) =>
     : r;
 
 // Estado de una cita para pintarla: ya pasó, en curso…
+// «Pasada» = su hora de fin ya llegó (fin == ahora cuenta como pasada). Función pura.
+function isPastEnd(date, end, nowDate, nowMin) {
+  return date < nowDate || (date === nowDate && hm(end) <= nowMin);
+}
 function agWhen(b, r) {
   const today = r.now.slice(0, 10),
     nowM = hm(r.now.slice(11));
-  if (b.date < today) return "past";
-  if (b.date > today) return "";
-  return hm(b.end) <= nowM ? "past" : hm(b.start) <= nowM ? "now" : "";
+  if (isPastEnd(b.date, b.end, today, nowM)) return "past";
+  return b.date === today && hm(b.start) <= nowM ? "now" : "";
+}
+// Refresco solo cada minuto, sin pedir nada al servidor: pone/quita «past» y mueve la línea de ahora.
+let agTimer = 0;
+function agTick() {
+  const els = $$("[data-end][data-date]");
+  if (!els.length) return (clearInterval(agTimer), (agTimer = 0));
+  const n = salonDate(),
+    today = isoDay(n),
+    nowM = n.getHours() * 60 + n.getMinutes();
+  els.forEach((el) => el.classList.toggle("past", isPastEnd(el.dataset.date, el.dataset.end, today, nowM)));
+  $$(".ag-cc").forEach((c) => {
+    const line = c.querySelector(".ag-nowline");
+    if (line && c.dataset.date === today) line.style.top = `calc(var(--hh) * ${(nowM - Number(c.dataset.a)) / 60})`;
+  });
+}
+function agStartTick() {
+  clearInterval(agTimer);
+  agTimer = setInterval(agTick, 60000);
 }
 const agMark = (b) => (b.kind === "block" ? "" : b.pay ? "✓ " : b.attendance === "done" ? "✓ " : b.attendance === "absent" ? "✗ " : "");
 
@@ -282,7 +303,7 @@ function agGrid(cols, r, compact) {
       .map(({ b, s, e, lane, n }) => {
         const w = agWhen(b, r),
           tall = e - s >= 45;
-        return `<button type="button" class="ag-ev${b.kind === "block" ? " block" : ""}${w ? " " + w : ""}${b.attendance === "absent" ? " absent" : ""}" data-id="${esc(b.id)}" style="${agVars(b.provider.id)};top:calc(${H(s)} + 1px);height:calc(var(--hh) * ${(e - s) / 60} - 2px);left:calc(${(lane / n) * 100}% + 1px);width:calc(${100 / n}% - 3px)" title="${esc(`${b.start}–${b.end} · ${b.kind === "block" ? b.service.name : b.name + " · " + b.service.name} · ${first(b.provider.name)}`)}">
+        return `<button type="button" data-date="${esc(b.date)}" data-end="${esc(b.end)}" class="ag-ev${b.kind === "block" ? " block" : ""}${w ? " " + w : ""}${b.attendance === "absent" ? " absent" : ""}" data-id="${esc(b.id)}" style="${agVars(b.provider.id)};top:calc(${H(s)} + 1px);height:calc(var(--hh) * ${(e - s) / 60} - 2px);left:calc(${(lane / n) * 100}% + 1px);width:calc(${100 / n}% - 3px)" title="${esc(`${b.start}–${b.end} · ${b.kind === "block" ? b.service.name : b.name + " · " + b.service.name} · ${first(b.provider.name)}`)}">
             <b>${esc(agMark(b))}${b.kind === "block" ? esc(b.service.name || "Bloqueado") : esc(compact ? first(b.name) : b.name)}</b>${compact && !tall ? "" : `<span>${esc(b.start)}${tall ? "–" + esc(b.end) : ""}${b.kind === "block" || compact ? "" : " · " + esc(b.service.name)}</span>`}
           </button>`;
       })
@@ -354,7 +375,7 @@ function agMonthView(r, shown) {
         <span class="ag-md">${dayDate(d).getDate()}</span>
         ${list
           .slice(0, max)
-          .map((b) => `<span class="ag-mev${agWhen(b, r) === "past" ? " past" : ""}" style="${agVars(b.provider.id)}"><i>${esc(b.start)}</i> ${esc(first(b.name))}</span>`)
+          .map((b) => `<span data-date="${esc(b.date)}" data-end="${esc(b.end)}" class="ag-mev${agWhen(b, r) === "past" ? " past" : ""}" style="${agVars(b.provider.id)}"><i>${esc(b.start)}</i> ${esc(first(b.name))}</span>`)
           .join("")}${list.length > max ? `<small>+${list.length - max} más</small>` : ""}
       </button>`;
     })
@@ -365,7 +386,7 @@ function agMonthView(r, shown) {
 function agListView(r, shown) {
   const isToday = r.date === r.now.slice(0, 10),
     nowM = hm(r.now.slice(11));
-  const whenOf = (b, next) => (!isToday || b.status !== "confirmed" ? "" : hm(b.end) <= nowM ? "past" : hm(b.start) <= nowM ? "now" : b === next ? "next" : "");
+  const whenOf = (b, next) => (b.status !== "confirmed" ? "" : r.date < r.now.slice(0, 10) ? "past" : !isToday ? "" : hm(b.end) <= nowM ? "past" : hm(b.start) <= nowM ? "now" : b === next ? "next" : "");
   const tagOf = (b, w) => (w === "now" ? ` <em class="ag-tag">Ahora</em>` : w === "next" ? ` <em class="ag-tag soft">${hm(b.start) - nowM <= 90 ? `En ${hm(b.start) - nowM} min` : "Siguiente"}</em>` : "");
   // Huecos libres de media hora o más dentro del horario: se ven de un vistazo
   // y con un toque se apunta una cita justo ahí.
@@ -401,7 +422,7 @@ function agListView(r, shown) {
           const w = b.kind === "booking" ? whenOf(b, next) : whenOf(b) === "past" ? "past" : "";
           return {
             t: hm(b.start),
-            html: `<button type="button" class="ag-item ${b.kind === "block" ? "block" : ""} ${b.status === "canceled" ? "canceled" : ""} ${b.attendance} ${w}" data-id="${esc(b.id)}">
+            html: `<button type="button" class="ag-item ${b.kind === "block" ? "block" : ""} ${b.status === "canceled" ? "canceled" : ""} ${b.attendance} ${w}" data-id="${esc(b.id)}" data-date="${esc(b.date)}" data-end="${esc(b.end)}">
                     <time>${esc(b.start)}<small>${esc(b.end)}</small></time>
                     <div><strong>${b.kind === "block" ? "⛔ " + esc(b.service.name) : esc(b.name)}${b.strikes ? ` <em class="strike" title="Ha faltado ${b.strikes} ${b.strikes === 1 ? "vez" : "veces"}">⚠ ${b.strikes}</em>` : ""}${tagOf(b, w)}</strong><span>${b.kind === "block" ? "Bloqueado" : esc(b.service.name) + (b.phone ? " · " + esc(b.phone) : "")}</span></div>
                     <span>${b.status === "canceled" ? (b.late ? "Cancelada tarde" : "Cancelada") : b.pay ? "✓ Cobrado" : b.attendance === "done" ? "✓ Vino" : b.attendance === "absent" ? "✗ No vino" : b.by === "staff" ? "Equipo" : "App"}</span>
@@ -563,6 +584,7 @@ async function staffAgenda() {
     staff.caja ? cajaBookingSheet(b, r) : staffSheet(b);
   };
   $$(".ag-item[data-id], .ag-ev[data-id]").forEach((el) => (el.onclick = (e) => (e.stopPropagation(), openBk(el.dataset.id))));
+  agStartTick();
   $$(".ag-gap").forEach((g) => (g.onclick = () => staffNew(false, r, { provider: g.dataset.p, start: g.dataset.h })));
   // Tocar un hueco vacío de la rejilla apunta una cita a esa hora.
   if (!staff.caja)
