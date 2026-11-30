@@ -1789,7 +1789,6 @@ body[data-page="equipo"] #lang-btn { display: none; }
 .sn-sug span { font-size: 13px; color: var(--muted); }
 
 /* ── Agenda: ahora, siguiente, pasado y huecos libres ──────────────────── */
-.ag-item.past { opacity: .5; }
 .ag-item.now { border-color: var(--ink); box-shadow: inset 4px 0 0 var(--ink); }
 .ag-tag { display: inline-block; margin-left: 6px; padding: 2px 6px; background: var(--ink); color: #fff; font-style: normal; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; vertical-align: 2px; }
 .ag-tag.soft { background: var(--soft); color: var(--ink); }
@@ -2193,3 +2192,7 @@ main:has(.ag-wide) { max-width: 1180px; }
 .sup-promo-row { margin: 0 0 8px; }
 .of-box { margin: 14px 0; }
 .of-line { margin: 4px 0; }
+
+/* Citas pasadas: gris claro, legibles y clicables */
+.ag-ev.past, .ag-item.past, .ag-mev.past { opacity: .55; filter: grayscale(.85); transition: opacity .15s; }
+.ag-ev.past:hover, .ag-ev.past:focus-visible, .ag-item.past:hover, .ag-item.past:focus-visible, .ag-mev.past:hover, .ag-mev.past:focus-visible { opacity: .95; }
