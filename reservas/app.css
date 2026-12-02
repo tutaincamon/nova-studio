@@ -2232,3 +2232,15 @@ main:has(.ag-wide) { max-width: 1180px; }
 .rk-prizes li.me { font-weight: 700; }
 .rk-need { margin: 0 0 8px; font-size: 14px; }
 .rk-month small { display: block; color: var(--muted); font-size: 12px; }
+
+/* Estadísticas de clientes: barras de «cuántas veces vienen al mes» y tarjetas de la lista */
+.cs-bars { display: grid; gap: 8px; }
+.cs-bar { display: grid; grid-template-columns: 26px minmax(0, 1fr) 46px; gap: 4px 10px; align-items: center; font-size: 13px; }
+.cs-bar > span { font-weight: 700; }
+.cs-bar i { display: block; height: 14px; background: var(--soft); }
+.cs-bar u { display: block; height: 100%; background: var(--ink); text-decoration: none; }
+.cs-bar b { text-align: right; }
+.cs-bar small { grid-column: 2 / 4; color: var(--muted); font-size: 11px; margin-top: -4px; }
+.cs-card { display: block; margin-bottom: 8px; color: var(--ink); text-decoration: none; }
+.cs-card .tr-item-top b { white-space: nowrap; }
+.caja-rows b small { display: block; }

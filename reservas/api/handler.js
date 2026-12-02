@@ -18,6 +18,7 @@ import { serveMcp } from "./_lib/mcp.js";
 import * as R from "./_lib/reengage.js";
 import * as Boost from "./_lib/boost.js";
 import * as Mo from "./_lib/monthly.js";
+import * as CS from "./_lib/clientstats.js";
 
 const ON_VERCEL = !!process.env.VERCEL;
 // Para entrar hace falta el código de 6 cifras del correo. En Vercel no hay
@@ -4763,6 +4764,33 @@ const routes = {
     return resumenDelMes(month);
   },
 
+  // Estadísticas de clientes (solo el dueño). La lógica está en _lib/clientstats.js.
+  "GET staff/stats": async ({ req, q }) => {
+    const me = await needStaff(req);
+    if (!me.owner) fail(403, "Esto lo ve solo el dueño.");
+    const range = q.get("range") == null ? 3 : q.get("range");
+    if (!["1", "3", "6"].includes(String(range))) fail(400, "Periodo incorrecto: 1, 3 o 6 meses.");
+    const now = T.nowLocal(),
+      data = await clientStatsData(now);
+    return CS.periodStats(data.bookings, now, { months: Number(range), phones: data.phones });
+  },
+  "GET staff/stats/clients": async ({ req, q }) => {
+    const me = await needStaff(req);
+    if (!me.owner) fail(403, "Esto lo ve solo el dueño.");
+    const now = T.nowLocal(),
+      data = await clientStatsData(now);
+    return CS.clientList(data.bookings, now, { q: String(q.get("q") || "").slice(0, 80), phones: data.phones });
+  },
+  "GET staff/stats/client": async ({ req, q }) => {
+    const me = await needStaff(req);
+    if (!me.owner) fail(403, "Esto lo ve solo el dueño.");
+    const now = T.nowLocal(),
+      data = await clientStatsData(now);
+    const c = CS.clientDetail(data.bookings, now, String(q.get("id") || ""), { phones: data.phones });
+    if (!c) fail(404, "No encontramos a ese cliente.");
+    return c;
+  },
+
   // Guarda los gastos de un mes (los meses siguientes sin gastos propios los heredan).
   "POST staff/expenses": async ({ req, body }) => {
     const me = await needStaff(req);
@@ -5568,6 +5596,25 @@ async function resumenDelMes(month) {
 
   const monthly = Number(RESUMEN.booksyMonthly) || 0;
   return { month, bookings, recovered, shop, club, booksy: { monthly, saved: monthly, estimate: true } };
+}
+
+// ── Estadísticas de clientes ───────────────────────────────────────────────
+// Carga las citas de los últimos 24 meses hasta hoy (para saber si un cliente es nuevo)
+// y los móviles → cuenta real (`phone:`) para unir a los invitados con su cuenta.
+async function clientStatsData(now) {
+  const dates = [];
+  for (let d = CS.addMonths(now.date, -CS.HISTORY_MONTHS); d <= now.date; d = T.addDays(d, 1)) dates.push(d);
+  const ids = new Set();
+  for (let i = 0; i < dates.length; i += 300) for (const s of await pipe(dates.slice(i, i + 300).map((d) => ["SMEMBERS", "day:" + d]))) s.forEach((x) => ids.add(x));
+  const bookings = (await bookingsByIds([...ids])).filter((b) => b.kind === "booking");
+  const digits = CS.phonesNeeded(bookings),
+    phones = {};
+  for (let i = 0; i < digits.length; i += 300) {
+    const part = digits.slice(i, i + 300),
+      got = (await pipe([["MGET", ...part.map((d) => "phone:" + d)]]))[0];
+    part.forEach((d, k) => got[k] && (phones[d] = got[k]));
+  }
+  return { bookings, phones };
 }
 
 // ── Caja ───────────────────────────────────────────────────────────────────

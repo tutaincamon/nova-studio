@@ -53,6 +53,7 @@ const staffMoreGroups = () =>
         ["progreso", "Progreso", "Ingresos, ocupación y horas flojas", ICONS.bolt],
         staff.owner && ["ganancias", "Cuánto gana Nova", "Ingresos, gastos y beneficio neto del mes", ICONS.till],
         staff.owner && ["resumen", "Resumen del mes", "Lo que aporta la app: citas, huecos recuperados, tienda y ahorro", ICONS.bolt],
+        staff.owner && ["estadisticas", "Estadísticas de clientes", "Cuántas veces vienen, cuánto gastan y si los nuevos vuelven", ICONS.target],
         staff.owner && ["socios", "Socios NOVA+", "Membresías de pago: socios, cortes y cuota mensual", ICONS.gem || ICONS.users],
         staff.owner && ["avisos", "Avisos y reseñas", "Clientes dormidos, peticiones de reseña de Google e historial de envíos", ICONS.bolt],
         staff.owner && ["clientes", "Clientes", "A quién le toca volver y quién se ha perdido", ICONS.users],
@@ -928,6 +929,123 @@ async function staffResumen() {
       <p class="ag-free">Es una estimación: la cuota se puede editar en config.js (RESUMEN.booksyMonthly) y no incluye la comisión Boost.</p>`,
   );
   $$("[data-rm]").forEach((x) => (x.onclick = () => ((resumenMonth = step(Number(x.dataset.rm))), staffResumen())));
+}
+
+// ── Estadísticas de clientes ───────────────────────────────────────────────
+// Resumen del periodo (1, 3 o 6 meses), lista de clientes con buscador y ficha de cada uno.
+// Definiciones exactas en api/_lib/clientstats.js.
+let statsRange = 3;
+let statsQ = "";
+const numTxt = (n) => String(Math.round(n * 10) / 10).replace(".", ",");
+const monthsTxt = (n) => (n === 1 ? "el último mes" : `los últimos ${n} meses`);
+
+async function staffStats() {
+  if (!staff.owner) return show(staffTop("estadisticas") + `<p class="ag-free">Esto lo lleva el dueño.</p>`);
+  const r = await api("staff/stats?range=" + statsRange);
+  const ret = r.retention;
+  const retRow = (d, label) => {
+    const x = ret["d" + d];
+    return `<li><span>${label}</span><b>${x.pct == null ? "Aún pocos datos" : `${x.pct} %<small>${x.returned} de ${x.eligible}</small>`}</b></li>`;
+  };
+  const top = r.frequency[3];
+  show(
+    staffTop("estadisticas") +
+      `<div class="tr-filter" role="tablist">${[[1, "Último mes"], [3, "3 meses"], [6, "6 meses"]].map(([k, l]) => `<button type="button" class="${statsRange === k ? "on" : ""}" data-sr="${k}">${l}</button>`).join("")}</div>
+      ${
+        r.clients
+          ? `<div class="stat3 money pg-tiles"><div><strong>${numTxt(r.visitsPerClientPerMonth)}</strong><span>Visitas al mes por cliente</span></div><div><strong>${euro(r.avgTicketPerVisit)}</strong><span>Ticket medio por cita</span></div><div><strong>${euro(r.avgSpendPerClientPerMonth)}</strong><span>Gasto medio al mes</span></div></div>
+      <p class="caja-meta">${r.clients} ${r.clients === 1 ? "cliente ha venido" : "clientes han venido"} ${monthsTxt(r.range)}, con ${r.visits} ${r.visits === 1 ? "visita" : "visitas"}.${r.included ? ` ${r.included} ${r.included === 1 ? "iba incluida" : "iban incluidas"} en la membresía (suman 0 €).` : ""}</p>
+      <p class="section-label">Los nuevos, ¿vuelven?</p>
+      ${
+        ret.new
+          ? `<ul class="caja-rows en-lines">${retRow(30, "Vuelven en 30 días")}${retRow(60, "Vuelven en 60 días")}${retRow(90, "Vuelven en 90 días")}</ul><p class="caja-meta">${ret.new} ${ret.new === 1 ? "cliente nuevo" : "clientes nuevos"} (su primera visita fue ${monthsTxt(r.range)}). Solo cuentan los que ya han tenido tiempo de volver.</p>`
+          : `<p class="ag-free">Aún pocos datos: no ha venido nadie nuevo en este periodo.</p>`
+      }
+      <p class="section-label">¿Cuántas veces vienen al mes?</p>
+      <p class="caja-meta" style="margin:0 0 8px">${top.clients ? `El ${top.pct} % viene 4 veces o más al mes.` : "Nadie viene 4 veces o más al mes."}</p>
+      <div class="cs-bars">${r.frequency
+        .map((f) => `<div class="cs-bar"><span>${esc(f.key)}</span><i><u style="width:${f.pct}%"></u></i><b>${f.pct} %</b><small>${f.clients} ${f.clients === 1 ? "cliente" : "clientes"}</small></div>`)
+        .join("")}</div>`
+          : `<p class="ag-free">Todavía no hay visitas ${monthsTxt(r.range)}. Cuando se hagan citas, aquí verás cuánto vienen y cuánto gastan.</p>`
+      }
+      <p class="section-label">No presentados</p>
+      <ul class="caja-rows en-lines"><li><span>Citas en las que no vino ${monthsTxt(r.range)} (o canceló tarde). No cuentan como visita ni en el ticket</span><b>${r.noShows.count}<small>${numTxt(r.noShows.pct)} % de las citas</small></b></li></ul>
+      <a class="btn wide secondary" style="margin-top:18px" href="#equipo/estadisticas-lista">Ver clientes</a>`,
+  );
+  $$("[data-sr]").forEach((b) => (b.onclick = () => ((statsRange = Number(b.dataset.sr)), staffStats())));
+}
+
+const statsCard = (c) =>
+  `<a class="card cl-item cs-card" href="#equipo/estadisticas-ficha/${encodeURIComponent(c.id)}"><div class="tr-item-top"><div><strong>${esc(c.name)}</strong><span>${c.visits} ${c.visits === 1 ? "visita" : "visitas"}${c.lastVisit ? ` · última el ${esc(shortDate(c.lastVisit))}` : ""}</span></div><b>${euro(c.totalSpent)}</b></div></a>`;
+
+async function staffStatsList() {
+  if (!staff.owner) return show(staffTop("estadisticas") + `<p class="ag-free">Esto lo lleva el dueño.</p>`);
+  const r = await api("staff/stats/clients?q=" + encodeURIComponent(statsQ));
+  const body = (x) =>
+    x.list.length
+      ? `<p class="caja-meta">${x.total} ${x.total === 1 ? "cliente" : "clientes"}${x.total > x.list.length ? ` (se ven los ${x.list.length} últimos en venir)` : ""}</p>` + x.list.map(statsCard).join("")
+      : `<p class="ag-free">${statsQ ? "No encontramos a nadie con eso." : "Todavía no hay clientes con visitas."}</p>`;
+  show(
+    staffTop("estadisticas") +
+      `<a class="more-back" href="#equipo/estadisticas"><span aria-hidden="true">←</span> Volver a las estadísticas</a>
+      <label class="sr-only" for="cs-q">Buscar cliente</label><input id="cs-q" type="search" autocomplete="off" maxlength="80" placeholder="Buscar por nombre, correo o móvil" value="${esc(statsQ)}" style="width:100%;margin:12px 0">
+      <div id="cs-list">${body(r)}</div>`,
+  );
+  let t;
+  $("#cs-q").addEventListener("input", (e) => {
+    clearTimeout(t);
+    t = setTimeout(async () => {
+      statsQ = e.target.value.trim();
+      try {
+        const x = await api("staff/stats/clients?q=" + encodeURIComponent(statsQ));
+        if (statsQ === e.target.value.trim()) $("#cs-list").innerHTML = body(x);
+      } catch (err) {
+        toast(err.message);
+      }
+    }, 300);
+  });
+}
+
+async function staffStatsClient() {
+  if (!staff.owner) return show(staffTop("estadisticas") + `<p class="ag-free">Esto lo lleva el dueño.</p>`);
+  const id = decodeURIComponent(location.hash.split("/")[2] || "");
+  let c;
+  try {
+    c = await api("staff/stats/client?id=" + encodeURIComponent(id));
+  } catch (e) {
+    if (e.status !== 404) throw e;
+    return show(staffTop("estadisticas") + `<a class="more-back" href="#equipo/estadisticas-lista"><span aria-hidden="true">←</span> Volver a clientes</a><p class="ag-free">No encontramos a ese cliente.</p>`);
+  }
+  const STATE = { done: "", absent: "No vino", late: "Canceló tarde" };
+  show(
+    staffTop("estadisticas") +
+      `<a class="more-back" href="#equipo/estadisticas-lista"><span aria-hidden="true">←</span> Volver a clientes</a>
+      <h2 style="margin:14px 0 4px">${esc(c.name)}</h2>
+      <p class="caja-meta" style="margin:0 0 10px">${[c.email, c.phone ? "+" + c.phone : ""].filter(Boolean).map(esc).join(" · ")}</p>
+      <div class="stat3 money pg-tiles"><div><strong>${c.visits}</strong><span>Visitas</span></div><div><strong>${numTxt(c.visitsPerMonth)}</strong><span>Visitas al mes</span></div><div><strong>${euro(c.totalSpent)}</strong><span>Gasto total</span></div></div>
+      <ul class="caja-rows en-lines">
+        <li><span>Última visita</span><b>${c.lastVisit ? esc(shortDate(c.lastVisit)) : "—"}</b></li>
+        <li><span>Ticket medio</span><b>${euro(c.avgTicket)}</b></li>
+        <li><span>Servicio habitual</span><b>${esc(c.usualService || "—")}</b></li>
+        <li><span>Barbero habitual</span><b>${esc(c.usualProvider || "—")}</b></li>
+        ${c.includedVisits ? `<li><span>Visitas incluidas en la membresía (0 €)</span><b>${c.includedVisits}</b></li>` : ""}
+      </ul>
+      ${c.phone ? `<div class="form-actions" style="margin-top:12px"><a class="btn secondary" href="tel:+${esc(c.phone)}">Llamar</a><a class="btn wa-btn" target="_blank" rel="noopener" href="https://wa.me/${esc(c.phone)}">WhatsApp</a></div>` : ""}
+      <p class="section-label">No presentados</p>
+      ${
+        c.noShowList.length
+          ? `<ul class="caja-rows en-lines">${c.noShowList.map((h) => `<li><span>${esc(shortDate(h.date))} · ${esc(h.start)} · ${esc(h.service)}</span><b>${STATE[h.state]}</b></li>`).join("")}</ul>`
+          : `<p class="ag-free">Nunca ha faltado. 🙌</p>`
+      }
+      <p class="section-label">Historial de citas</p>
+      ${
+        c.history.length
+          ? `<ul class="caja-rows en-lines">${c.history
+              .map((h) => `<li><span>${esc(shortDate(h.date))} ${esc(h.date.slice(0, 4))} · ${esc(h.start)}<small>${esc(h.service)} · ${esc(first(h.provider))}${h.included ? " · incluida" : ""}</small></span><b>${h.state === "done" ? euro(h.price) : STATE[h.state]}</b></li>`)
+              .join("")}</ul>`
+          : `<p class="ag-free">Sin citas todavía.</p>`
+      }`,
+  );
 }
 
 async function staffEarnings() {
