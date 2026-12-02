@@ -461,9 +461,10 @@ async function staffAgenda() {
     hashAt = location.hash,
     grid = view === "week" || view === "month";
   const [from, to] = grid ? agRange(view, staffDay) : [staffDay, staffDay];
-  const [r, rd] = await Promise.all([
+  const [r, rd, rk] = await Promise.all([
     api(grid ? `staff/range?from=${from}&to=${to}` : "staff/day?date=" + staffDay),
     staff.caja ? { pending: [] } : api("staff/redemptions").catch(() => ({ pending: [] })),
+    staff.caja ? null : api("staff/ranking").catch(() => null),
   ]);
   agTeam = r.providers;
   const today = salonDate(),
@@ -479,6 +480,29 @@ async function staffAgenda() {
           (x) => `<div class="ag-item rd-item"><time>${esc(x.id)}</time><div><strong>${esc(x.reward.name)}</strong>${
             x.reward.kind === "mejora" ? `<span><b>Mejora:</b> ${esc(x.reward.gift ? "entrega una muestra" : `${(x.reward.serviceName || "servicio").toLowerCase()} al ${x.reward.discountPct} % — cobra solo ${euro(x.reward.payEur)}`)}</span>` : ""
           }<span>${esc(x.name || x.email)} · ${nf(x.reward.cost)} pts</span></div><span class="seg"><button type="button" class="small" data-rd="${esc(x.id)}" data-st="done">Entregado</button></span></div>`,
+        )
+        .join("")}</section>`
+    : "";
+  // Ranking del mes: el top de ahora y a quién entregar el premio del mes pasado.
+  const mesName = (id) => cap(new Date(Number(id.slice(0, 4)), Number(id.slice(5)) - 1, 1).toLocaleDateString("es", { month: "long", year: "numeric" }));
+  const rkm = rk?.enabled
+    ? `<section class="ag-col rk-staff"><div class="ag-head"><h2>Ranking del mes</h2><span>${esc(mesName(rk.month))} · quedan ${rk.left} d</span></div>${
+        rk.top.length
+          ? rk.top.map((x) => `<div class="ag-item"><time>${x.r}º</time><div><strong>${esc(x.n)}</strong><span>${nf(x.p)} pts${x.ok ? "" : ` · aún no llega a ${nf(rk.minPoints)}`}</span></div></div>`).join("")
+          : `<p class="muted">Aún no hay puntos este mes.</p>`
+      }${rk.winners
+        .map(
+          (w) => `<div class="ag-head"><h2>Ganadores de ${esc(mesName(w.month))}</h2></div>${
+            w.winners.length
+              ? w.winners
+                  .map(
+                    (x) => `<div class="ag-item rd-item"><time>${x.place}º</time><div><strong>${esc(x.name)} · ${esc(x.prize.name)}</strong><span>${nf(x.pts)} pts · ${esc(x.contact || "sin contacto")}${x.phone && x.phone !== x.contact ? " · " + esc(x.phone) : ""}</span>${
+                      x.delivered ? `<span>Entregado${x.by ? " por " + esc(x.by) : ""}${x.at ? " · " + esc(x.at) : ""}</span>` : ""
+                    }</div>${x.delivered ? "" : `<span class="seg"><button type="button" class="small" data-rkm="${esc(w.month)}" data-place="${x.place}">Entregado</button></span>`}</div>`,
+                  )
+                  .join("")
+              : `<p class="muted">Nadie llegó a ${nf(rk.minPoints)} puntos.</p>`
+          }`,
         )
         .join("")}</section>`
     : "";
@@ -515,9 +539,9 @@ async function staffAgenda() {
       (strip ? `<div class="day-strip" id="strip">${strip}</div>` : "") +
       (staff.caja ? "" : `<div class="staff-bar"><button type="button" class="btn" id="new-bk">+ Cita</button><button type="button" class="btn secondary" id="new-block">Bloquear hora</button><button type="button" class="btn secondary" id="new-off">Vacaciones</button></div>`) +
       sum +
-      (view === "list" ? canjes : "") +
+      (view === "list" ? canjes + rkm : "") +
       body +
-      (view === "list" ? "" : canjes) +
+      (view === "list" ? "" : canjes + rkm) +
       `</div>` +
       (staff.caja
         ? ""
@@ -612,6 +636,20 @@ async function staffAgenda() {
         try {
           await api("staff/redemptions/" + b.dataset.rd, { status: b.dataset.st });
           toast("Premio entregado.");
+          render();
+        } catch (e) {
+          b.disabled = false;
+          toast(e.message);
+        }
+      }),
+  );
+  $$("[data-rkm]").forEach(
+    (b) =>
+      (b.onclick = async () => {
+        b.disabled = true;
+        try {
+          await api("staff/ranking/entregado", { month: b.dataset.rkm, place: Number(b.dataset.place) });
+          toast("Premio del mes entregado.");
           render();
         } catch (e) {
           b.disabled = false;

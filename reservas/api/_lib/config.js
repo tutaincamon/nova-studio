@@ -254,6 +254,26 @@ export const MEDALS = [
   { id: "review", group: "especiales", code: "ESP-RS", icon: "star", name: "Tu opinión cuenta", metric: "review", goal: 1, bonus: 0, desc: "Por dejarnos tu reseña en Google" },
   { id: "year", group: "especiales", code: "ESP-1A", icon: "cake", name: "Aniversario", metric: "year", goal: 1, bonus: 300, desc: "Un año en el Club" },
 ];
+// Ranking del MES con premio. Se reinicia solo el día 1 de cada mes (zona BUSINESS.tz) y NO toca los
+// puntos totales ni la liga: los puntos del mes salen de las citas cobradas, la ropa y los amigos de ese mes
+// (con sus extras; no cuentan la bienvenida ni los bonus de medallas, que no tienen fecha de actividad).
+//   enabled    false = se apaga todo (el ranking de siempre sigue igual).
+//   prizes     premios del top: place 1..3 (puedes dejar solo 1 o 2). name, desc y valueEur (lo que vale, en €).
+//   minPoints  mínimo de puntos en el mes para optar al premio (si nadie llega, no hay ganadores).
+//   announce   frase que se enseña junto a los premios.
+// Empates: gana quien alcanzó esos puntos antes (su último movimiento del mes es más temprano).
+// Al acabar el mes se congelan los ganadores; el equipo marca «Entregado» en su panel.
+export const MONTHLY = {
+  enabled: true,
+  prizes: [
+    { place: 1, name: "Camiseta NOVA", desc: "La que elijas de la colección en tienda", valueEur: 30 },
+    { place: 2, name: "Producto de peinado", desc: "Cera o polvo, a elegir", valueEur: 15 },
+    { place: 3, name: "Barba gratis con tu corte", desc: "En tu próxima cita", valueEur: 12 },
+  ],
+  minPoints: 150,
+  announce: "El top 3 del mes se lleva premio. Se reinicia el día 1.",
+};
+
 export const MEDAL_GROUPS = [
   { id: "silla", name: "En la silla" },
   { id: "constancia", name: "Constancia" },
@@ -375,6 +395,7 @@ export function publicCatalog() {
     shop: SHOP,
     leagues: LEAGUES,
     medals: MEDALS,
+    monthly: MONTHLY.enabled ? MONTHLY : null,
     medalGroups: MEDAL_GROUPS,
     rewards: REWARDS,
     extras: EXTRAS,

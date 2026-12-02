@@ -2724,16 +2724,36 @@ let rkGen = 0,
   rkLast = null,
   rkTimer = 0;
 const RK_EVERY = 6000;
+// «Este mes | Siempre»: el mes empieza de cero cada día 1 y da premio al top 3 (catalog.monthly).
+let rkPeriod = "month";
+const rkPer = () => (catalog.monthly && rkPeriod === "month" ? "month" : "all");
+const monthWord = (id) => {
+  const [y, m] = String(id).split("-").map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString(LOC(), { month: "long" });
+};
+const placeWord = (n) => L(`${n}º`, `#${n}`);
+const rkUrl = (scope, per) => `ranking?scope=${scope}${per === "month" ? "&period=month" : ""}`;
 async function rankingPage(scope) {
   const gen = ++rkGen;
   rkLast = null;
-  const r = await api(`ranking?scope=${scope}`);
+  const per = rkPer();
+  const r = await api(rkUrl(scope, per));
   if (gen !== rkGen) return;
   show(
     heading("Ranking", L("Puntos ganados en el Club. Canjear premios no te hace bajar.", "Points earned in the Club. Redeeming rewards doesn't move you down.")) +
       `<div class="tabs rk-tabs"><a href="#ranking" class="${scope === "global" ? "active" : ""}">${L("Todo el Club", "Whole Club")}</a><a href="#ranking/amigos" class="${scope === "friends" ? "active" : ""}">${L("Amigos", "Friends")}</a></div>
-       <div class="rk-bar"><span class="rk-live" title="${L("Se actualiza solo", "Updates by itself")}"><i aria-hidden="true"></i>${L("En directo", "Live")}</span></div>
+       ${catalog.monthly ? `<div class="tabs rk-per" role="tablist"><a href="#" data-per="month" role="tab" class="${per === "month" ? "active" : ""}">${L("Este mes", "This month")}</a><a href="#" data-per="all" role="tab" class="${per === "all" ? "active" : ""}">${L("Siempre", "All time")}</a></div>` : ""}
+       <div id="rk-won"></div><div class="rk-bar"><span class="rk-live" title="${L("Se actualiza solo", "Updates by itself")}"><i aria-hidden="true"></i>${L("En directo", "Live")}</span></div>
        <div id="rk-me" aria-live="polite"></div><ol id="rk-list" class="rk-list"></ol><div id="rk-foot"></div>`,
+  );
+  $$(".rk-per a").forEach(
+    (a) =>
+      (a.onclick = (e) => {
+        e.preventDefault();
+        if (rkPeriod === a.dataset.per) return;
+        rkPeriod = a.dataset.per;
+        rankingPage(scope);
+      }),
   );
   rkDraw(r);
   rkPoll(gen);
@@ -2742,7 +2762,7 @@ async function rkFetch(gen, force) {
   const s = rkLast;
   if (!s) return;
   try {
-    const r = await api(`ranking?scope=${s.scope}${force ? "" : "&v=" + encodeURIComponent(s.v)}`);
+    const r = await api(`${rkUrl(s.scope, s.period === "month" ? "month" : "all")}${force ? "" : "&v=" + encodeURIComponent(s.v)}`);
     if (gen !== rkGen || document.body.dataset.page !== "ranking" || !$("#rk-list")) return;
     if (!r.same) rkDraw(r);
   } catch {}
@@ -2761,8 +2781,9 @@ document.addEventListener("visibilitychange", () => {
 });
 const ptsWord = (n) => (n === 1 ? L("punto", "point") : L("puntos", "points"));
 function rkDraw(r) {
-  const prev = rkLast && rkLast.scope === r.scope ? rkLast : null;
+  const prev = rkLast && rkLast.scope === r.scope && rkLast.period === r.period ? rkLast : null;
   rkLast = r;
+  $("#rk-won").innerHTML = rkWon(r);
   $("#rk-me").innerHTML = rkMe(r);
   rkList(r);
   $("#rk-foot").innerHTML = rkFoot(r);
@@ -2794,11 +2815,36 @@ function rkDraw(r) {
         }),
   );
 }
+// Aviso solo para quien ganó un mes y aún no ha recogido el premio.
+function rkWon(r) {
+  const w = r.won;
+  if (!w) return "";
+  return `<div class="rk-won"><strong>${L(`¡Ganaste el ${placeWord(w.place)} puesto de ${monthWord(w.month)}!`, `You won ${placeWord(w.place)} place for ${monthWord(w.month)}!`)}</strong><span>${L(`Pasa por el local a por tu premio: ${esc(w.prize)}.`, `Drop by the shop to pick up your prize: ${esc(w.prize)}.`)}</span></div>`;
+}
+// Premios del mes, días que quedan y lo que le falta a este socio para el top 3.
+function rkMonth(r) {
+  const m = r.month;
+  if (!m) return "";
+  const prizes = m.prizes.map((x) => `<li${r.me && r.me.r === x.place ? ` class="me"` : ""}><b>${placeWord(x.place)}</b> <span>${esc(x.name)}</span></li>`).join("");
+  const msg = !r.me
+    ? L(`Suma ${nf(m.minPoints)} puntos este mes para optar al premio.`, `Earn ${nf(m.minPoints)} points this month to qualify.`)
+    : m.gap > 0
+      ? m.prizes.some((x) => x.place === r.me.r) && r.me.p < m.minPoints
+        ? L(`Te faltan <b>${nf(m.gap)}</b> ${ptsWord(m.gap)} para optar al premio.`, `You need <b>${nf(m.gap)}</b> ${ptsWord(m.gap)} to qualify for the prize.`)
+        : L(`Te faltan <b>${nf(m.gap)}</b> ${ptsWord(m.gap)} para entrar en el top ${m.top}.`, `You need <b>${nf(m.gap)}</b> ${ptsWord(m.gap)} to reach the top ${m.top}.`)
+      : m.prize
+        ? L(`¡Vas con premio! Ahora: ${esc(m.prize)}.`, `You're in the prizes! Right now: ${esc(m.prize)}.`)
+        : "";
+  return `<div class="rk-month"><p class="rk-left"><b>${L(`Quedan ${m.left} ${m.left === 1 ? "día" : "días"}`, `${m.left} ${m.left === 1 ? "day" : "days"} left`)}</b> · ${esc(m.announce || "")}</p><ul class="rk-prizes">${prizes}</ul>${msg ? `<p class="rk-need">${msg}</p>` : ""}<small>${L(`Mínimo ${nf(m.minPoints)} puntos en el mes. Si empatáis, gana quien llegó antes.`, `Minimum ${nf(m.minPoints)} points in the month. Ties go to whoever got there first.`)}</small></div>`;
+}
 function rkMe(r) {
   const friends = r.scope === "friends",
-    per = L("en total", "in total");
+    month = r.period === "month",
+    per = month ? L("este mes", "this month") : L("en total", "in total");
   if (r.me) {
-    const gap = r.me.ahead
+    const gap = month
+      ? ""
+      : r.me.ahead
       ? L(
           `Te faltan <b>${nf(r.me.ahead.gap)}</b> ${ptsWord(r.me.ahead.gap)} para adelantar a <b>${esc(r.me.ahead.n)}</b>`,
           `You need <b>${nf(r.me.ahead.gap)}</b> ${ptsWord(r.me.ahead.gap)} to overtake <b>${esc(r.me.ahead.n)}</b>`,
@@ -2809,11 +2855,12 @@ function rkMe(r) {
           ? L("Añade a tus amigos para competir con ellos.", "Add your friends to compete with them.")
           : "";
     return `<div class="rk-me"><div class="rk-pos"><small>${friends ? L("Entre tus amigos", "Among your friends") : L("Tu puesto", "Your position")}</small><strong>${r.me.r}<sup>${L("º", "")}</sup></strong><span>${L(`de ${nf(r.total)}`, `of ${nf(r.total)}`)}</span></div>
-      <div class="rk-pts"><strong>${nf(r.me.p)}</strong><span>${ptsWord(r.me.p)} ${per}</span></div>${gap ? `<p class="rk-gap">${gap}</p>` : ""}</div>`;
+      <div class="rk-pts"><strong>${nf(r.me.p)}</strong><span>${ptsWord(r.me.p)} ${per}</span></div>${gap ? `<p class="rk-gap">${gap}</p>` : ""}</div>${month ? rkMonth(r) : ""}`;
   }
   if (r.building) return `<div class="rk-me rk-off"><p>${L("Preparando el ranking…", "Getting the ranking ready…")}</p></div>`;
   if (!friends && r.hidden)
     return `<div class="rk-me rk-off"><p>${L("No sales en el ranking de todo el Club. Tus amigos sí te ven.", "You're hidden from the whole-Club ranking. Your friends can still see you.")}</p><button type="button" class="btn secondary" id="rk-unhide">${L("Volver a salir", "Show me again")}</button></div>`;
+  if (month && r.listed) return `<div class="rk-me rk-off"><p>${L("Aún no tienes puntos este mes.", "No points yet this month.")}</p></div>${rkMonth(r)}`;
   return `<div class="rk-me rk-off"><p>${L("Aún no sales en el ranking. Apareces en cuanto sumes tus primeros puntos.", "You're not on the ranking yet. You'll appear once you earn your first points.")}</p></div>`;
 }
 // La cara de cada socio: su foto de perfil o su inicial, con la insignia de su liga.
