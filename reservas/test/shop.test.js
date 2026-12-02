@@ -364,7 +364,8 @@ describe("cobro, estados y ganancias", { concurrency: 1 }, () => {
     assert.equal(r.json.demo, true);
     assert.equal(r.json.order.estado, "pagado");
     assert.equal(r.json.url, undefined);
-    assert.equal(Math.round(((await earnings()).total - before.total) * 100) / 100, 40);
+    // 40 € menos el 5 % de la liga Órbita que ya tiene Bea por sus compras anteriores.
+    assert.equal(Math.round(((await earnings()).total - before.total) * 100) / 100, 38);
   });
 });
 

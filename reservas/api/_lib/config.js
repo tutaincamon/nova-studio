@@ -198,14 +198,28 @@ export const SHOP = {
 // sube de Chispa a Supernova. Cada liga (menos la última) tiene III, II y I.
 // `min` en puntos ganados (un corte ≈ 150-190). PENDIENTE de cerrar con NOVA:
 // qué regala cada liga y los descuentos en NOVA Supply.
-export const LEAGUES = [
-  { id: "chispa", name: "Chispa", min: 0, c1: "#ffdcae", c2: "#b8692a", motto: "Aquí empieza todo.", perks: ["Puntos en cada corte y en cada prenda", "Tu código para invitar amigos"] },
-  { id: "cometa", name: "Cometa", min: 600, c1: "#dff3ff", c2: "#4c86b8", motto: "Ya se te ve pasar.", perks: ["Bebida premium en cada visita"] },
-  { id: "orbita", name: "Órbita", min: 1500, c1: "#e4dcff", c2: "#5e4cb8", motto: "Giras alrededor del estudio.", perks: ["5 % en NOVA Supply", "Te avisamos antes de cada drop"] },
-  { id: "estrella", name: "Estrella", min: 3500, c1: "#ffeaa6", c2: "#b5841c", motto: "Brillas con luz propia.", perks: ["10 % en NOVA Supply", "Compras los drops 24 h antes"] },
-  { id: "nova", name: "Nova", min: 6500, c1: "#ffd3e0", c2: "#c03d68", motto: "Ya eres de la casa.", perks: ["15 % en NOVA Supply", "Prioridad en huecos fuera de horario"] },
-  { id: "supernova", name: "Supernova", min: 10000, c1: "#ffe1ec", c2: "#3a1526", motto: "Lo más alto. Muy pocos llegan.", perks: ["Camiseta Supernova: no se vende, solo se gana", "20 % en NOVA Supply", "Un corte privado al año"] },
+// Cada liga lleva ventajas ESTRUCTURADAS (se aplican en el servidor) y texto libre extra:
+//   shopDiscountPct  % de descuento en las prendas de NOVA Supply (0 = ninguno).
+//                    No se suma a la promo ni al descuento NOVA+: se aplica el mejor.
+//   dropEarlyHours   horas antes de la apertura pública en que esta liga ya puede
+//                    comprar un drop (una prenda «próximamente» con fecha `opensAt`).
+//   extra            ventajas de texto libre (no se aplican solas; las cumple el estudio).
+// El texto `perks` que ve el cliente se genera de estos campos: no miente si se cambian.
+const LEAGUES_RAW = [
+  { id: "chispa", name: "Chispa", min: 0, c1: "#ffdcae", c2: "#b8692a", motto: "Aquí empieza todo.", shopDiscountPct: 0, dropEarlyHours: 0, extra: ["Puntos en cada corte y en cada prenda", "Tu código para invitar amigos"] },
+  { id: "cometa", name: "Cometa", min: 600, c1: "#dff3ff", c2: "#4c86b8", motto: "Ya se te ve pasar.", shopDiscountPct: 0, dropEarlyHours: 0, extra: ["Bebida premium en cada visita"] },
+  { id: "orbita", name: "Órbita", min: 1500, c1: "#e4dcff", c2: "#5e4cb8", motto: "Giras alrededor del estudio.", shopDiscountPct: 5, dropEarlyHours: 0, extra: ["Te avisamos antes de cada drop"] },
+  { id: "estrella", name: "Estrella", min: 3500, c1: "#ffeaa6", c2: "#b5841c", motto: "Brillas con luz propia.", shopDiscountPct: 10, dropEarlyHours: 24, extra: [] },
+  { id: "nova", name: "Nova", min: 6500, c1: "#ffd3e0", c2: "#c03d68", motto: "Ya eres de la casa.", shopDiscountPct: 15, dropEarlyHours: 48, extra: ["Prioridad en huecos fuera de horario"] },
+  { id: "supernova", name: "Supernova", min: 10000, c1: "#ffe1ec", c2: "#3a1526", motto: "Lo más alto. Muy pocos llegan.", shopDiscountPct: 20, dropEarlyHours: 72, extra: ["Camiseta Supernova: no se vende, solo se gana", "Un corte privado al año"] },
 ];
+// Frase de cada ventaja estructurada (la misma que usa el servidor para `perks`).
+export const leaguePerkTexts = (lg) => [
+  ...(lg.shopDiscountPct > 0 ? [`${lg.shopDiscountPct} % en NOVA Supply`] : []),
+  ...(lg.dropEarlyHours > 0 ? [`Compras los drops ${lg.dropEarlyHours} h antes`] : []),
+  ...(lg.extra || []),
+];
+export const LEAGUES = LEAGUES_RAW.map((lg) => ({ ...lg, perks: leaguePerkTexts(lg) }));
 
 // Medallas. `metric` es lo que se cuenta y `goal` cuánto hace falta.
 // `bonus` son los puntos extra que da al conseguirla. La de la reseña va a 0

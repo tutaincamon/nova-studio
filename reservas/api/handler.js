@@ -7,6 +7,7 @@ import { codeMail, send, sendDetailed, sendSms, sendWhatsApp, shell, bookingLine
 import * as Card from "./_lib/stripe.js";
 import * as Sup from "./_lib/supply.js";
 import * as Shop from "./_lib/shop.js";
+import { leaguePerks } from "./_lib/league.js";
 import * as Of from "./_lib/oferta.js";
 import { accessPolicy, MAIL_NOT_READY } from "./_lib/access.js";
 import * as Tokens from "./_lib/assistant.js";
@@ -2244,12 +2245,20 @@ async function shopCtx() {
   const r = await Of.leerOferta().catch(() => ({ oferta: null }));
   return { oferta: r.oferta, now: new Date(), lectura: r };
 }
+// Contexto de precios de un socio con sesión: la promo + SU liga, calculada aquí por sus
+// puntos ganados (nunca de lo que mande el cliente). Sin sesión, solo la promo.
+async function shopCtxFor(u) {
+  const ctx = await shopCtx();
+  if (!u) return ctx;
+  const lg = leaguePerks((await clubOf(u)).earned);
+  return { ...ctx, league: { id: lg.id, name: lg.name, pct: lg.pct }, early: lg.early };
+}
 // Pedido que se hace al reservar la cita: se paga en el local, en la cita.
 async function merchForBooking(user, raw) {
   if (!Array.isArray(raw) || !raw.length) return null;
   try {
     const r = await Sup.leer({ ventas: 1 });
-    const pre = Shop.prepare(r.prendas, raw, await shopDiscount(user.email), await shopCtx());
+    const pre = Shop.prepare(r.prendas, raw, await shopDiscount(user.email), await shopCtxFor(user));
     return await Shop.create({ user, ...pre, pay: "local" });
   } catch (e) {
     return shopErr(e);
@@ -3638,6 +3647,13 @@ const routes = {
     // Foto propia de la app (la misma mecánica que los productos del estudio): se guarda en `prodimg:sup-<id>`.
     const photo = String(body.photo || "");
     if (photo && (!PHOTO.test(photo) || photo.length > 280000)) fail(400, "Esa foto no vale. Prueba con otra.");
+    // Fecha de apertura de un drop («2026-12-12 10:00», hora local). Solo vale con «Próximamente», precio y tallas.
+    const opensAt = String(body.opensAt ?? "").replace("T", " ").trim().slice(0, 16);
+    if (opensAt) {
+      if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(opensAt) || !T.isDate(opensAt.slice(0, 10)) || !T.isTime(opensAt.slice(11))) fail(400, "Revisa la fecha de apertura del drop.");
+      if (body.estado !== "proximamente") fail(400, "La fecha de apertura solo vale con «Próximamente».");
+      if (precio === null || !tallas.length) fail(400, "Para programar un drop pon el precio y marca las tallas.");
+    }
     const descripcion = String(body.descripcion ?? prev?.descripcion ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
     const item = await Sup.guardarPrenda(
       {
@@ -3650,6 +3666,7 @@ const routes = {
         tallas,
         foto: prev?.foto || clean(body.foto, 80),
         descripcion,
+        opensAt,
         ...(photo ? { img: String(Date.now()) } : body.quitarFoto === true ? { img: "" } : {}),
         stock,
       },
@@ -3679,8 +3696,8 @@ const routes = {
     const u = await currentUser(req);
     const disc = u ? await shopDiscount(u.email) : 0;
     const r = await Sup.leer({ ventas: 1 });
-    const ctx = await shopCtx();
-    return { name: SHOP.name, prendas: Shop.orderable(r.prendas).map((p) => Shop.publicItem(p, disc, ctx)), oferta: Shop.publicOferta(ctx), discountPct: disc, online: shopOnlineMode(), perEuro: POINTS.perEuro, demo: shopOnlineMode() === "demo" };
+    const ctx = await shopCtxFor(u);
+    return { name: SHOP.name, prendas: Shop.orderable(r.prendas).map((p) => Shop.publicItem(p, disc, ctx)), oferta: Shop.publicOferta(ctx), discountPct: disc, ...(ctx.league?.pct ? { league: ctx.league } : {}), earlyHours: ctx.early || 0, online: shopOnlineMode(), perEuro: POINTS.perEuro, demo: shopOnlineMode() === "demo" };
   },
   "GET supply/:id/photo": async ({ params }) => {
     const id = String(params.id).replace(/[^a-z0-9-]/g, "");
@@ -3711,7 +3728,7 @@ const routes = {
     let o;
     try {
       const r = await Sup.leer({ ventas: 1 });
-      const pre = Shop.prepare(r.prendas, body.items, disc, await shopCtx());
+      const pre = Shop.prepare(r.prendas, body.items, disc, await shopCtxFor(u));
       o = await Shop.create({ user: u, ...pre, pay: pay === "stripe" ? "stripe" : "local", note: clean(body.note, 200) });
       if (pay === "stripe") {
         try {

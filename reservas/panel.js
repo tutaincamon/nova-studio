@@ -1770,7 +1770,7 @@ function pedidoCards(list, owner) {
         if (owner) act.push(`<button type="button" class="tr-del" data-od="${esc(o.id)}" data-st="cancelado" data-sure-msg="Pulsa otra vez: se deshace la venta y las unidades vuelven al stock">Cancelar pedido</button>`);
       }
       return `<div class="card od-card"><div class="tr-item-top"><div><strong>${esc(o.name || o.email)}</strong><span>${o.items.map((l) => esc(l.nombre) + " · " + esc(l.talla) + (l.cantidad > 1 ? " × " + l.cantidad : "")).join(", ")}</span></div><span class="appt-state ${cls}">${st}</span></div>
-        <p class="tr-line muted">${euro(o.total)}${o.discountPct ? ` (socio −${o.discountPct} %)` : ""} · ${pago} · ${o.booking ? "en la cita " + esc(o.booking) : "recoge en el local"} · ${esc(shortDate(String(o.created).slice(0, 10)))} · ref. <b>${esc(o.id)}</b></p>
+        <p class="tr-line muted">${euro(o.total)}${o.discountPct ? ` (socio −${o.discountPct} %)` : ""}${o.leagueDiscount ? ` (Liga ${esc(o.leagueDiscount.league)} −${o.leagueDiscount.pct} %)` : ""} · ${pago} · ${o.booking ? "en la cita " + esc(o.booking) : "recoge en el local"} · ${esc(shortDate(String(o.created).slice(0, 10)))} · ref. <b>${esc(o.id)}</b></p>
         ${o.email ? `<p class="tr-line muted">${esc(o.email)}${o.phone ? " · " + esc(o.phone) : ""}</p>` : ""}
         ${o.note ? `<p class="tr-line">${esc(o.note)}</p>` : ""}
         ${o.puntos ? `<p class="tr-line muted">+${nf(o.puntos)} puntos del Club</p>` : ""}
@@ -2073,6 +2073,7 @@ function prendaSheet(p, r) {
       <div class="form-row2"><div><label for="rp-c">Color <small>(una palabra)</small></label><input id="rp-c" name="color" maxlength="20" value="${esc(p?.color || "")}" placeholder="gris"></div>
       <div><label for="rp-p">Precio (€)</label><input id="rp-p" name="precio" inputmode="decimal" value="${p ? (p.precio != null ? Number(p.precio).toFixed(2).replace(".", ",") : "") : ""}"></div></div>
       <label for="rp-d">Descripción <small>(la ven los clientes en la app)</small></label><textarea id="rp-d" name="descripcion" rows="3" maxlength="300" placeholder="Algodón pesado, corte boxy…">${esc(p?.descripcion || "")}</textarea>
+      <label for="rp-o">Drop: abre en la app el <small>(solo con «Próximamente». Las ligas con acceso anticipado compran antes. Vacío = sin fecha)</small></label><input id="rp-o" name="opensAt" type="datetime-local" value="${esc(String(p?.opensAt || "").replace(" ", "T"))}">
       <label for="rp-e">Estado <small>(«Oculta» = inactiva: los clientes no la ven)</small></label><select id="rp-e" name="estado">${Object.entries(ESTADO_ROPA)
         .map(([k, [l]]) => `<option value="${k}" ${(p?.estado || "disponible") === k ? "selected" : ""}>${l}</option>`)
         .join("")}</select>
@@ -2134,7 +2135,7 @@ function prendaSheet(p, r) {
       tallas = TALLAS.filter((t) => d.get("t-" + t)),
       stock = Object.fromEntries(tallas.map((t) => [t, String(d.get("s-" + t) || "").trim()]));
     try {
-      await api("staff/ropa/prenda", { id: p?.id, nombre: d.get("nombre"), variante: d.get("variante"), color: d.get("color"), precio: d.get("precio"), estado: d.get("estado"), descripcion: d.get("descripcion"), tallas, stock, foto: d.get("foto") || "", photo, quitarFoto: quitar });
+      await api("staff/ropa/prenda", { id: p?.id, nombre: d.get("nombre"), variante: d.get("variante"), color: d.get("color"), precio: d.get("precio"), estado: d.get("estado"), descripcion: d.get("descripcion"), opensAt: d.get("opensAt") || "", tallas, stock, foto: d.get("foto") || "", photo, quitarFoto: quitar });
       sh.close();
       toast("Guardado. Ya se ve en la tienda.");
       render();

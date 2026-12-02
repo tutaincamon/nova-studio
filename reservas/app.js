@@ -1730,6 +1730,7 @@ const pages = {
       }
       ${installCard()}
       ${leagueStrip(L.index)}
+      ${leagueBenefits(L, m.earned)}
       ${nextBlock(m, L)}
       ${medalsBlock(m)}
       ${supplyBlock(L)}
@@ -2225,6 +2226,23 @@ function shopDiscount(index) {
   catalog.leagues.slice(0, index + 1).forEach((lg) => lg.perks.forEach((p) => /%.*Supply/.test(p) && (best = p)));
   return best;
 }
+// Ventajas ESTRUCTURADAS de una liga en una frase corta: «Con Estrella: 10 % en NOVA Supply y drops 24 h antes».
+function leagueBrief(lg) {
+  const bits = [];
+  if (lg.shopDiscountPct > 0) bits.push(tl(`${lg.shopDiscountPct} % en ${catalog.shop.name}`, `${lg.shopDiscountPct}% off ${catalog.shop.name}`));
+  if (lg.dropEarlyHours > 0) bits.push(tl(`drops ${lg.dropEarlyHours} h antes`, `drops ${lg.dropEarlyHours} h early`));
+  return bits.length ? tl(`Con ${esc(lg.name)}: ${bits.join(" y ")}`, `With ${esc(lg.name)}: ${bits.join(" and ")}`) : "";
+}
+// Tu liga y la siguiente con ventajas, en el Club.
+function leagueBenefits(L, earned = 0) {
+  const cur = leagueBrief(L.league),
+    next = catalog.leagues.slice(L.index + 1).find((lg) => lg.shopDiscountPct > leagueBest(L.index) || lg.dropEarlyHours > leagueEarly(L.index));
+  if (!cur && !next) return "";
+  return `<div class="card lg-benefits" style="${leagueVars(L.league)}">${cur ? `<p><b>${tl("Tus ventajas", "Your perks")}</b> · ${cur}</p>` : `<p class="muted">${tl("Con tu liga aún no hay descuentos en la tienda.", "Your league has no shop discount yet.")}</p>`}${next ? `<p class="muted">${tl("Siguiente", "Next")}: ${leagueBrief(next)} · ${nf(Math.max(0, next.min - earned))} pts</p>` : ""}</div>`;
+}
+// Mejor % y horas de acceso anticipado hasta una liga (las ventajas se heredan hacia arriba).
+const leagueBest = (i) => Math.max(0, ...catalog.leagues.slice(0, i + 1).map((l) => l.shopDiscountPct || 0));
+const leagueEarly = (i) => Math.max(0, ...catalog.leagues.slice(0, i + 1).map((l) => l.dropEarlyHours || 0));
 // Cuántos cortes son unos puntos, para que se entienda la distancia.
 const cutsFor = (pts) => Math.max(1, Math.ceil(pts / svcPoints(svcById("corte") || { price: 15 })));
 
@@ -3321,7 +3339,18 @@ const supImg = (p, cls = "") => (p.img ? `<img class="${cls}" src="/api/supply/$
 const supName = (p) => p.nombre + (p.variante ? " · " + p.variante : "");
 // Precio final que calcula el servidor: promo de novasupply.es o descuento de socio (el mejor, no se suman).
 const supUnit = (p) => (p.precioFinal != null ? p.precioFinal : p.precio);
-const supPrice = (p) => (supUnit(p) < p.precio ? `<s>${euro(p.precio)}</s> <b>${euro(supUnit(p))}</b>` : `<b>${euro(p.precio)}</b>`);
+const supPrice = (p) => (supUnit(p) < p.precio ? `<s>${euro(p.precio)}</s> <b>${euro(supUnit(p))}</b>` : `<b>${euro(p.precio)}</b>`) + (p.aplicado === "liga" && shopData?.league ? ` <span class="sup-liga">${L(`Tu liga: −${shopData.league.pct} %`, `Your league: −${shopData.league.pct}%`)}</span>` : "");
+// Estado de un drop para el cliente: acceso anticipado, drop abierto o cuenta atrás hasta que entra su liga.
+function supDrop(p) {
+  const d = p.drop;
+  if (!d) return "";
+  const at = (st) => `${st.slice(8, 10)}/${st.slice(5, 7)} ${st.slice(11)}`;
+  if (d.early) return `<span class="sup-promo">${L("Acceso anticipado", "Early access")}</span>`;
+  if (d.open) return `<span class="sup-promo">${L("Drop abierto", "Drop open")}</span>`;
+  const h = Math.max(0, d.msLeft) / 3600000,
+    left = h >= 48 ? L(`${Math.ceil(h / 24)} días`, `${Math.ceil(h / 24)} days`) : h >= 1 ? `${Math.floor(h)} h ${Math.round((h % 1) * 60)} min` : `${Math.max(1, Math.round(h * 60))} min`;
+  return `<span class="sup-promo">${d.earlyHours ? L(`Tu liga entra ${d.earlyHours} h antes · `, `Your league enters ${d.earlyHours} h early · `) : ""}${L(`Abre ${at(d.myOpensAt)} (en ${left})`, `Opens ${at(d.myOpensAt)} (in ${left})`)}</span>`;
+}
 // «Black Friday · Del 23 al 30 de noviembre» (solo si esa prenda tiene la promo aplicada).
 const supPromo = (p, shop) => (p.aplicado === "promo" && shop?.oferta ? `<span class="sup-promo">${esc(shop.oferta.nombre)} · ${esc(shop.oferta.fechas)}</span>` : "");
 const cartTotal = (shop) => Math.round(cart.reduce((a, l) => a + supUnit(shop.prendas.find((p) => p.id === l.prenda) || { precio: 0 }) * l.cantidad, 0) * 100) / 100;
@@ -3354,6 +3383,7 @@ function supplyCartBox(shop) {
       .join("")}
     <div class="sup-total"><span>Total</span><strong>${euro(total)}</strong></div>
     ${cart.some((l) => shop.prendas.find((p) => p.id === l.prenda)?.aplicado === "socio") ? `<p class="mem-hint">${L(`Incluye tu ${shop.discountPct} % de descuento de socio NOVA+.`, `Includes your ${shop.discountPct}% NOVA+ member discount.`)}</p>` : ""}
+    ${cart.some((l) => shop.prendas.find((p) => p.id === l.prenda)?.aplicado === "liga") ? `<p class="mem-hint">${L(`Incluye tu descuento de liga ${esc(shop.league.name)} (−${shop.league.pct} %). No se suma a otros descuentos: se aplica el mejor.`, `Includes your ${esc(shop.league.name)} league discount (−${shop.league.pct}%). It doesn't stack with other discounts: the best one applies.`)}</p>` : ""}
     ${cart.some((l) => shop.prendas.find((p) => p.id === l.prenda)?.aplicado === "promo") ? `<p class="mem-hint">${L(`Incluye la promo ${esc(shop.oferta.nombre)} (${esc(shop.oferta.fechas)}). No se suma al descuento de socio: se aplica el mejor.`, `Includes the ${esc(shop.oferta.nombre)} offer (${esc(shop.oferta.fechas)}). It doesn't stack with the member discount: the better one applies.`)}</p>` : ""}
     <div class="sup-pay">${pays.map(([v, t, d], i) => `<label class="sup-pay-opt"><input type="radio" name="sup-pay" value="${v}" ${i === 0 ? "checked" : ""}><span><b>${t}</b><small>${d}</small></span></label>`).join("")}</div>
     <p class="muted" style="font-size:12px">${L(`Sumas ${nf(Math.round(total * catalog.points.perEuro))} puntos del Club cuando se cobre. Entrega: recoger en el local.`, `You earn ${nf(Math.round(total * catalog.points.perEuro))} Club points once it's paid. Delivery: pick up at the studio.`)}</p>
@@ -3361,7 +3391,8 @@ function supplyCartBox(shop) {
 }
 
 function supplySheet(shop, p, redraw) {
-  const open = p.tallas.filter((t) => t.max > 0);
+  const locked = p.drop && !p.drop.open,
+    open = locked ? [] : p.tallas.filter((t) => t.max > 0);
   const sh = sheet(`<div class="pr-sheet"><span class="pr-big">${supImg(p)}</span>
     <h2>${esc(supName(p))}</h2><p class="pr-price">${supPrice(p)}</p>${supPromo(p, shop) ? `<p class="sup-promo-row">${supPromo(p, shop)}</p>` : ""}
     ${p.descripcion ? `<p>${esc(p.descripcion)}</p>` : ""}
@@ -3370,7 +3401,9 @@ function supplySheet(shop, p, redraw) {
         ? `<p class="section-label">${L("Talla", "Size")}</p><div class="tchips">${p.tallas.map((t) => `<label class="tchip${t.max ? "" : " dis"}"><input type="radio" name="sup-t" value="${esc(t.talla)}" ${t.max ? "" : "disabled"}><span>${esc(t.talla)}</span></label>`).join("")}</div>
       <label for="sup-q">${L("Cuántas", "How many")}</label><select id="sup-q"></select>
       <button type="button" class="btn wide" id="sup-add" style="margin-top:14px">${L("Añadir al pedido", "Add to order")}</button>`
-        : `<p class="warning">${L("Ahora mismo no queda ninguna talla.", "No sizes left right now.")}</p>`
+        : locked
+          ? `<p class="warning">${supDrop(p)}</p>`
+          : `<p class="warning">${L("Ahora mismo no queda ninguna talla.", "No sizes left right now.")}</p>`
     }
     <p class="muted" style="font-size:12px">${L("Se recoge en el local. Se paga allí o, si quieres, online.", "Pick-up at the studio. Pay there or, if you prefer, online.")}</p></div>`);
   const q = sh.el.querySelector("#sup-q");
@@ -3418,9 +3451,10 @@ async function supplyPage() {
       back("home", "Inicio") +
         heading("NOVA Supply", L("La ropa de la casa. La pides aquí y la recoges en el local, en tu cita o cuando quieras.", "The house clothing. Order here and pick it up at the studio, at your visit or whenever you like.")) +
         (shop.discountPct ? `<p class="mem-hint">${L(`Como socio NOVA+ tienes ${shop.discountPct} % de descuento (si hay promo, se aplica la mejor de las dos): ya está en los precios.`, `As a NOVA+ member you get ${shop.discountPct}% off (if there's an offer, the better of the two applies): it's already in the prices.`)}</p>` : "") +
+        (shop.league ? `<p class="mem-hint">${L(`Tu liga ${esc(shop.league.name)}: −${shop.league.pct} % en las prendas (si hay otro descuento, se aplica el mejor).`, `Your ${esc(shop.league.name)} league: −${shop.league.pct}% on garments (if another discount applies, the best one is used).`)}${shop.earlyHours ? " " + L(`Tu liga entra a los drops ${shop.earlyHours} h antes.`, `Your league enters drops ${shop.earlyHours} h early.`) : ""}</p>` : "") +
         (shop.oferta?.activa ? `<p class="mem-hint">${esc(shop.oferta.nombre)} · ${esc(shop.oferta.fechas)}: −${shop.oferta.descuento} %</p>` : "") +
         (shop.prendas.length
-          ? `<div class="pr-grid">${shop.prendas.map((p) => `<button type="button" class="pr-card" data-sup="${esc(p.id)}"><span class="pr-pic">${supImg(p)}</span><strong>${esc(supName(p))}</strong><span class="pr-p">${supPrice(p)}</span>${supPromo(p, shop)}</button>`).join("")}</div>`
+          ? `<div class="pr-grid">${shop.prendas.map((p) => `<button type="button" class="pr-card" data-sup="${esc(p.id)}"><span class="pr-pic">${supImg(p)}</span><strong>${esc(supName(p))}</strong><span class="pr-p">${supPrice(p)}</span>${supPromo(p, shop)}${supDrop(p)}</button>`).join("")}</div>`
           : `<p class="ag-free">${L("Ahora mismo no hay prendas para pedir. Vuelve pronto.", "Nothing to order right now. Check back soon.")}</p>`) +
         `<div id="sup-cart">${shop.prendas.length ? supplyCartBox(shop) : ""}</div>` +
         (orders.length

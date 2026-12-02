@@ -2214,3 +2214,6 @@ main:has(.ag-wide) { max-width: 1180px; }
 .pts-hint { margin: 8px 0 0; font-size: 14px; color: #b5841c; }
 .boost-line { margin: 0; padding: 4px 0; }
 .inv-gift, .inv-count { margin: 6px 0; font-size: 14px; }
+
+.sup-liga { font-size: 12px; font-weight: 600; color: #1f6b3a; }
+.lg-benefits p { margin: 0 0 4px; font-size: 13px; }

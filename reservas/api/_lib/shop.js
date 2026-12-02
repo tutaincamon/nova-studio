@@ -47,22 +47,50 @@ const key = (id) => "sord:" + id;
 // ── Precio ──────────────────────────────────────────────────────────────────
 // UNA SOLA FUENTE: el precio base es el de supply:catalogo (el mismo que lee la
 // web) y la promo es la de novasupply.es (oferta.js, ver oferta.js). El descuento
-// de socio NOVA+ NO se acumula con la promo: se aplica el MEJOR de los dos.
-// `ctx` = { oferta, now } (la oferta ya leída; sin ella, no hay promo).
+// de socio NOVA+ y el de liga del Club NO se acumulan con la promo ni entre sí:
+// se aplica el MEJOR (en empate, gana el primero: promo, socio, liga).
+// `ctx` = { oferta, now, league, early }: la oferta ya leída (sin ella, no hay promo),
+// la liga del socio calculada en el servidor { id, name, pct } y las horas de acceso
+// anticipado a drops de esa liga. Nada de esto viene nunca del cliente.
 // Precio de una unidad con el descuento de socio NOVA+ (si lo tiene).
 export const unitPrice = (precio, discountPct = 0) => r2(Number(precio) * (1 - (Number(discountPct) || 0) / 100));
 
-// → { base, promo, socio, unit, aplicado: "promo" | "socio" | "" }
+// → { base, promo, socio, liga, unit, aplicado: "promo" | "socio" | "liga" | "" }
 export function priceOf(p, discountPct = 0, ctx = {}) {
   const base = Number(p.precio);
   const promo = Of.aplica(ctx.oferta, p.id, ctx.now) ? Of.rebajado(ctx.oferta, base) : null;
   const socio = discountPct ? unitPrice(base, discountPct) : null;
+  const liga = ctx.league?.pct > 0 ? unitPrice(base, ctx.league.pct) : null;
   let unit = base,
     aplicado = "";
   if (promo != null && promo < unit) (unit = promo), (aplicado = "promo");
   if (socio != null && socio < unit) (unit = socio), (aplicado = "socio");
-  return { base, promo, socio, unit, aplicado };
+  if (liga != null && liga < unit) (unit = liga), (aplicado = "liga");
+  return { base, promo, socio, liga, unit, aplicado };
 }
+
+// ── Drops (prendas «próximamente» con fecha de apertura) ────────────────────
+// Un drop es una prenda en estado «proximamente» con `opensAt` («2026-12-12 10:00», hora
+// local), precio y tallas. En la app se puede pedir desde `opensAt` menos las horas
+// de acceso anticipado de la liga (`ctx.early`); la web de Supply sigue su propio estado.
+const isDrop = (p) => p.estado === "proximamente" && !!p.opensAt && p.precio != null && p.tallas.length > 0;
+const stockLeft = (p) => p.tallas.some((t) => t.libres === null || t.libres > 0);
+// null si no es un drop; si lo es: { opensAt, myOpensAt, open, pub, early, earlyHours, msLeft }
+export function dropOf(p, ctx = {}) {
+  if (!isDrop(p) || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(p.opensAt)) return null;
+  const [d, h] = p.opensAt.split(" "),
+    openMs = T.epochOf(d, h),
+    now = ctx.now instanceof Date ? ctx.now.getTime() : Date.now(),
+    hours = Number(ctx.early) > 0 ? Number(ctx.early) : 0,
+    myMs = openMs - hours * 3600000,
+    pub = now >= openMs,
+    open = now >= myMs;
+  return { opensAt: p.opensAt, myOpensAt: T.stampOfMs(myMs), open, pub, early: open && !pub, earlyHours: hours, msLeft: open ? 0 : myMs - now };
+}
+// ¿Se puede pedir esta prenda (a la venta o drop con unidades)? El momento de apertura se mira aparte.
+export const sellable = (p) => p.precio != null && (p.efectivo === "disponible" || (isDrop(p) && stockLeft(p)));
+const when = (stamp) => `${T.niceDate(stamp.slice(0, 10))} a las ${stamp.slice(11)}`;
+export const dropMessage = (dr) => (dr.earlyHours ? `Este drop abre para tu liga el ${when(dr.myOpensAt)} y para todos el ${when(dr.opensAt)}.` : `Este drop abre el ${when(dr.opensAt)}.`);
 
 // Lo que se enseña de una prenda a los clientes (sin stock exacto: solo cuántas pueden pedir).
 export function publicItem(p, discountPct = 0, ctx = {}) {
@@ -77,6 +105,8 @@ export function publicItem(p, discountPct = 0, ctx = {}) {
     precioSocio: x.socio,
     precioFinal: x.unit,
     aplicado: x.aplicado,
+    ...(ctx.league?.pct > 0 && x.liga != null ? { precioLiga: x.liga } : {}),
+    ...(dropOf(p, ctx) ? { drop: dropOf(p, ctx) } : {}),
     img: p.img || Sup.fotoSegura(p.foto),
     tallas: p.tallas.map((t) => ({ talla: t.talla, max: t.libres === null ? MAX_QTY : Math.min(MAX_QTY, t.libres) })),
   };
@@ -84,7 +114,7 @@ export function publicItem(p, discountPct = 0, ctx = {}) {
 // La promo tal como la ve el cliente (null si no hay ninguna oferta leída).
 export const publicOferta = (ctx = {}) => Of.publica(ctx.oferta, ctx.now);
 // Prendas que se pueden pedir: a la venta, con precio y alguna talla libre.
-export const orderable = (prendas) => prendas.filter((p) => p.efectivo === "disponible" && p.precio != null && Number(p.precio) >= 0 && p.tallas.length);
+export const orderable = (prendas) => prendas.filter((p) => sellable(p) && Number(p.precio) >= 0 && p.tallas.length);
 
 // ── Validar lo que pide el cliente ──────────────────────────────────────────
 // Devuelve las líneas con su precio (juntando las repetidas). Lanza ShopError.
@@ -94,7 +124,9 @@ export function prepare(prendas, raw, discountPct = 0, ctx = {}) {
   const lines = new Map();
   for (const x of list) {
     const p = prendas.find((q) => q.id === String(x?.prenda || ""));
-    if (!p || p.efectivo !== "disponible" || p.precio == null) bad(400, "Alguna de esas prendas ya no está a la venta.");
+    if (!p || !sellable(p)) bad(400, "Alguna de esas prendas ya no está a la venta.");
+    const dr = dropOf(p, ctx);
+    if (dr && !dr.open) bad(403, dropMessage(dr));
     const t = p.tallas.find((q) => q.talla === String(x?.talla || ""));
     if (!t) bad(400, `Elige la talla de ${p.nombre}.`);
     const n = Number(x?.cantidad ?? 1);
@@ -115,7 +147,10 @@ export function prepare(prendas, raw, discountPct = 0, ctx = {}) {
   // Solo cuenta como «descuento de socio» si de verdad se ha aplicado en alguna línea.
   const socio = items.some((l) => l.aplicado === "socio");
   const promo = items.find((l) => l.aplicado === "promo");
-  return { items, subtotal, total, discountPct: socio ? Number(discountPct) || 0 : 0, ...(promo ? { oferta: { nombre: ctx.oferta.nombre, fechas: ctx.oferta.fechas, descuento: ctx.oferta.descuento } } : {}) };
+  // Descuento de liga: solo las líneas donde de verdad ha ganado (no se acumula con otro).
+  const ligaAmount = r2(items.filter((l) => l.aplicado === "liga").reduce((a, l) => a + (l.base - l.unit) * l.cantidad, 0));
+  const leagueDiscount = ligaAmount > 0 ? { league: ctx.league.name, pct: ctx.league.pct, amount: ligaAmount } : null;
+  return { items, subtotal, total, discountPct: socio ? Number(discountPct) || 0 : 0, ...(leagueDiscount ? { leagueDiscount } : {}), ...(promo ? { oferta: { nombre: ctx.oferta.nombre, fechas: ctx.oferta.fechas, descuento: ctx.oferta.descuento } } : {}) };
 }
 
 // ── Apartar y soltar unidades (supply:apartadas) ────────────────────────────
@@ -161,7 +196,7 @@ const stampOf = () => T.nowLocal().stamp;
 const log = (o, estado, by) => ({ ...o, estado, history: [...(o.history || []), { estado, at: stampOf(), by: by || "" }].slice(-20) });
 
 // Crea el pedido: aparta las unidades y lo guarda. `pay`: «local» | «stripe» | «demo».
-export async function create({ user, items, subtotal, total, discountPct = 0, oferta = null, pay = "local", booking = "", note = "" }) {
+export async function create({ user, items, subtotal, total, discountPct = 0, leagueDiscount = null, oferta = null, pay = "local", booking = "", note = "" }) {
   await reserve(items);
   const now = T.nowLocal();
   const o = {
@@ -173,6 +208,7 @@ export async function create({ user, items, subtotal, total, discountPct = 0, of
     items,
     subtotal,
     discountPct,
+    ...(leagueDiscount ? { leagueDiscount } : {}),
     ...(oferta ? { oferta } : {}),
     total,
     pay,
@@ -422,6 +458,7 @@ export const viewFor = (o) => ({
   items: o.items.map((l) => ({ prenda: l.prenda, nombre: l.nombre, talla: l.talla, cantidad: l.cantidad, unit: l.unit, base: l.base, aplicado: l.aplicado || "", importe: l.importe })),
   subtotal: o.subtotal,
   discountPct: o.discountPct || 0,
+  ...(o.leagueDiscount ? { leagueDiscount: o.leagueDiscount } : {}),
   ...(o.oferta ? { oferta: o.oferta } : {}),
   total: o.total,
   pay: o.pay,
