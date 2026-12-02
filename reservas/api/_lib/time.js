@@ -53,6 +53,12 @@ export function epochOf(date, hhmm) {
   return t;
 }
 
+// Fecha y hora local («2026-11-12 10:30») de un momento real en milisegundos.
+export function stampOfMs(ms) {
+  const p = Object.fromEntries(fmt.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+}
+
 export const minutesUntil = (date, hhmm) => Math.round((epochOf(date, hhmm) - Date.now()) / 60000);
 
 export const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s)) && !isNaN(new Date(s + "T12:00:00Z"));

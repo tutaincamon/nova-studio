@@ -265,7 +265,8 @@ function getAvail(service, provider, month) {
     hit = availCache.get(k);
   if (!hit || Date.now() - hit.at > 60000) {
     const p = api(`avail?service=${encodeURIComponent(service)}&provider=${encodeURIComponent(provider)}&month=${month}${staff ? "&staff=1" : ""}`).then((r) =>
-      Object.defineProperty(r.days, "full", { value: new Set(r.full || []), enumerable: false }),
+      // `boost` y `base`: puntos extra por hora (×2 en horas flojas) y puntos de una hora normal.
+      Object.defineProperties(r.days, { full: { value: new Set(r.full || []) }, boost: { value: r.boost || {} }, base: { value: r.base || 0 }, baseLabel: { value: r.baseLabel || "" } }),
     );
     p.catch(() => availCache.delete(k));
     availCache.set(k, { p, at: Date.now() });
@@ -1395,7 +1396,7 @@ const pages = {
     if (!draft.start || !draft.date) return go("home");
     const s = svcById(draft.service),
       p = provById(draft.provider);
-    const summary = `<div class="pick-summary">${face(p)}<div><strong>${esc(tx(s.name))} · ${euro(s.price)}</strong><span>${esc(p.name)} · ${esc(longDay(draft.date))} · ${esc(draft.start)}</span></div></div>` + memberHint(s, draft.date);
+    const summary = `<div class="pick-summary">${face(p)}<div><strong>${esc(tx(s.name))} · ${euro(s.price)}</strong><span>${esc(p.name)} · ${esc(longDay(draft.date))} · ${esc(draft.start)}</span></div></div>` + ptsHint() + memberHint(s, draft.date);
     // Sin cuenta: nombre y móvil, nada más (ver guestDetails).
     if (!user) return guestDetails(s, p, summary);
     // Con cuenta pero sin nombre: se pide aquí mismo y se vuelve para confirmar con un toque.
@@ -1729,6 +1730,7 @@ const pages = {
       }
       ${installCard()}
       ${leagueStrip(L.index)}
+      ${leagueBenefits(L, m.earned)}
       ${nextBlock(m, L)}
       ${medalsBlock(m)}
       ${supplyBlock(L)}
@@ -1873,7 +1875,8 @@ const pages = {
         )}</span></div></section>` +
           `<a class="btn wide" href="#home">Reservar mi primer corte</a><a class="btn wide secondary" style="margin-top:10px" href="#login">Ya soy del Club · Entrar</a>` +
           `<p class="section-label">Las ligas</p>${leagueList(-1)}` +
-          `<p class="section-label">Premios del Club</p><div class="rw-list">${catalog.rewards.map((r) => rewardRow(r, 0)).join("")}</div>` +
+          `<p class="section-label">Premios del Club</p><div class="rw-list">${catalog.rewards.filter((r) => r.kind !== "mejora").map((r) => rewardRow(r, 0)).join("")}</div>` +
+          mejorasBlock(0, null, []) +
           supplyBlock(null),
       );
       return;
@@ -1898,13 +1901,15 @@ const pages = {
               .map((r) => `<div class="rw ticket"><span class="rw-ic">${svg(ICONS.gift)}</span><div><strong>${esc(r.reward.name)}</strong><span>Enséñale este código a tu barbero</span></div><b class="tk-code">${esc(r.id)}</b></div>`)
               .join("")}</div>`
           : "") +
-        `<p class="section-label">Premios del Club</p><div class="rw-list">${catalog.rewards.map((r) => rewardRow(r, m.balance)).join("")}</div>` +
+        `<p class="section-label">Premios del Club</p><div class="rw-list">${catalog.rewards.filter((r) => r.kind !== "mejora").map((r) => rewardRow(r, m.balance)).join("")}</div>` +
+        mejorasBlock(m.balance, L, open) +
         supplyBlock(L) +
         `<p class="section-label">Las ligas</p>${leagueList(L.index, m.earned)}` +
+        (boostLines() ? `<p class="section-label">${L("Puntos extra", "Bonus points")}</p><div class="card boost-card">${boostLines()}</div>` : "") +
         (m.moves.length
           ? `<p class="section-label">Movimientos</p><div class="card mv-list">${m.moves
               .slice(0, 12)
-              .map((x) => `<div class="mv"><span>${esc(tx(x.text))}${x.when ? `<small>${esc(shortDay(x.when.slice(0, 10)))}</small>` : ""}</span><b class="${x.pts > 0 ? "plus" : "minus"}">${x.pts > 0 ? "+" : ""}${nf(x.pts)}</b></div>`)
+              .map((x) => `<div class="mv"><span>${esc(tx(x.text))}${x.when ? `<small>${esc(shortDay(x.when.slice(0, 10)))}${x.why ? ` · ${esc(tx(x.why))}` : ""}</small>` : ""}</span><b class="${x.pts > 0 ? "plus" : "minus"}">${x.pts > 0 ? "+" : ""}${nf(x.pts)}</b></div>`)
               .join("")}</div>`
           : "") +
         `<a class="btn wide secondary" style="margin-top:18px" href="#profile">Ver mi perfil y medallas</a>`,
@@ -2054,7 +2059,10 @@ async function calendar({ backTo, backLabel }) {
     times = avail[selectedDate] || [],
     morning = times.filter((t) => t < "14:00"),
     afternoon = times.filter((t) => t >= "14:00"),
-    pill = (t) => `<button type="button" class="time-pill" data-time="${t}">${t}</button>`,
+    pill = (t) => {
+      const bo = avail.boost?.[selectedDate]?.[t];
+      return `<button type="button" class="time-pill${bo ? " boosted" : ""}" data-time="${t}"${bo ? ` data-pts="${bo.pts}" data-m="${bo.m}"` : ""}>${t}${bo ? `<small class="pill-boost">×${bo.m} ${L("puntos", "points")}</small>` : ""}</button>`;
+    },
     monthName = cap(new Date(cy, cm - 1, 1).toLocaleDateString(LOC(), { month: "long" })) + " " + cy;
   // Punto de disponibilidad: verde = mucha, naranja = media, rojo = pocas.
   // Se compara con el día más libre del mes (un día sin reservas).
@@ -2144,6 +2152,8 @@ async function calendar({ backTo, backLabel }) {
     b.setAttribute("aria-pressed", "true");
     draft.date = selectedDate;
     draft.start = b.dataset.time;
+    // Puntos que ganará con esta hora (los guarda el resumen de la reserva).
+    draft.pts = { n: Number(b.dataset.pts) || avail.base || 0, m: Number(b.dataset.m) || 1 };
     saveDraft();
     $("#continue-when").textContent = `${shortDay(selectedDate)} · ${b.dataset.time}`;
     $("#continue-btn").disabled = false;
@@ -2218,6 +2228,23 @@ function shopDiscount(index) {
   catalog.leagues.slice(0, index + 1).forEach((lg) => lg.perks.forEach((p) => /%.*Supply/.test(p) && (best = p)));
   return best;
 }
+// Ventajas ESTRUCTURADAS de una liga en una frase corta: «Con Estrella: 10 % en NOVA Supply y drops 24 h antes».
+function leagueBrief(lg) {
+  const bits = [];
+  if (lg.shopDiscountPct > 0) bits.push(tl(`${lg.shopDiscountPct} % en ${catalog.shop.name}`, `${lg.shopDiscountPct}% off ${catalog.shop.name}`));
+  if (lg.dropEarlyHours > 0) bits.push(tl(`drops ${lg.dropEarlyHours} h antes`, `drops ${lg.dropEarlyHours} h early`));
+  return bits.length ? tl(`Con ${esc(lg.name)}: ${bits.join(" y ")}`, `With ${esc(lg.name)}: ${bits.join(" and ")}`) : "";
+}
+// Tu liga y la siguiente con ventajas, en el Club.
+function leagueBenefits(L, earned = 0) {
+  const cur = leagueBrief(L.league),
+    next = catalog.leagues.slice(L.index + 1).find((lg) => lg.shopDiscountPct > leagueBest(L.index) || lg.dropEarlyHours > leagueEarly(L.index));
+  if (!cur && !next) return "";
+  return `<div class="card lg-benefits" style="${leagueVars(L.league)}">${cur ? `<p><b>${tl("Tus ventajas", "Your perks")}</b> · ${cur}</p>` : `<p class="muted">${tl("Con tu liga aún no hay descuentos en la tienda.", "Your league has no shop discount yet.")}</p>`}${next ? `<p class="muted">${tl("Siguiente", "Next")}: ${leagueBrief(next)} · ${nf(Math.max(0, next.min - earned))} pts</p>` : ""}</div>`;
+}
+// Mejor % y horas de acceso anticipado hasta una liga (las ventajas se heredan hacia arriba).
+const leagueBest = (i) => Math.max(0, ...catalog.leagues.slice(0, i + 1).map((l) => l.shopDiscountPct || 0));
+const leagueEarly = (i) => Math.max(0, ...catalog.leagues.slice(0, i + 1).map((l) => l.dropEarlyHours || 0));
 // Cuántos cortes son unos puntos, para que se entienda la distancia.
 const cutsFor = (pts) => Math.max(1, Math.ceil(pts / svcPoints(svcById("corte") || { price: 15 })));
 
@@ -2445,14 +2472,24 @@ function supplyBlock(L) {
     </div>
   </section>`;
 }
+// «Ganarás N puntos (×2)» en el resumen de la reserva (vale también sin cuenta: es info pública).
+function ptsHint() {
+  const x = draft.pts;
+  if (!x?.n) return "";
+  return `<p class="pts-hint">${L(`Ganarás <b>${x.n} puntos</b>${x.m > 1 ? ` (×${x.m})` : ""}`, `You'll earn <b>${x.n} points</b>${x.m > 1 ? ` (×${x.m})` : ""}`)}</p>`;
+}
+// Frases del Club sobre puntos extra, generadas por el servidor desde la config.
+const boostLines = () => (catalog.boostText || []).map((t) => `<p class="boost-line">${esc(t)}</p>`).join("");
 function inviteBlock(m) {
   return `<section class="invite" id="amigos">
     <span class="club-tag">INVITA Y SUMA</span>
     <h2>${L(`+${catalog.points.perFriend} puntos por cada amigo`, `+${catalog.points.perFriend} points for every friend`)}</h2>
     <p>${L(
-      "Pásale tu código para que lo ponga al crear su cuenta. Los puntos son tuyos en cuanto venga a su primera cita, y os veréis en el ranking de amigos.",
-      "Give them your code to enter when they sign up. The points are yours as soon as they come to their first appointment, and you'll see each other in the friends ranking.",
+      `Tú y tu amigo ganáis ${catalog.points.perFriend === catalog.points.friendWelcome ? catalog.points.perFriend : `${catalog.points.perFriend} y ${catalog.points.friendWelcome}`} puntos cuando él haga su primera cita. Pásale tu código para que lo ponga al crear su cuenta.`,
+      `You and your friend earn ${catalog.points.perFriend === catalog.points.friendWelcome ? catalog.points.perFriend : `${catalog.points.perFriend} and ${catalog.points.friendWelcome}`} points when they complete their first appointment. Give them your code to enter when they sign up.`,
     )}</p>
+    ${m.welcome ? `<p class="inv-gift">${m.welcome.counted ? L(`Tu amigo ${esc(m.welcome.name)} te regaló ${m.welcome.pts} puntos con tu primera cita.`, `Your friend ${esc(m.welcome.name)} gave you ${m.welcome.pts} points with your first appointment.`) : L(`Tu amigo ${esc(m.welcome.name)} te regala ${m.welcome.pts} puntos con tu primera cita.`, `Your friend ${esc(m.welcome.name)} gives you ${m.welcome.pts} points with your first appointment.`)}</p>` : ""}
+    ${m.friends.length ? `<p class="inv-count">${L(`${m.friends.filter((f) => f.counted).length} completados · ${m.friends.filter((f) => !f.counted).length} pendientes`, `${m.friends.filter((f) => f.counted).length} completed · ${m.friends.filter((f) => !f.counted).length} pending`)}</p>` : ""}
     <div class="inv-code"><strong id="my-code">${esc(user.ref || "—")}</strong><button type="button" id="copy-code" aria-label="Copiar código">${svg(ICONS.copy)}</button></div>
     <button type="button" class="btn wide club-btn" id="share-code">${svg(ICONS.share)} Compartir mi código</button>
     ${
@@ -2687,16 +2724,36 @@ let rkGen = 0,
   rkLast = null,
   rkTimer = 0;
 const RK_EVERY = 6000;
+// «Este mes | Siempre»: el mes empieza de cero cada día 1 y da premio al top 3 (catalog.monthly).
+let rkPeriod = "month";
+const rkPer = () => (catalog.monthly && rkPeriod === "month" ? "month" : "all");
+const monthWord = (id) => {
+  const [y, m] = String(id).split("-").map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString(LOC(), { month: "long" });
+};
+const placeWord = (n) => L(`${n}º`, `#${n}`);
+const rkUrl = (scope, per) => `ranking?scope=${scope}${per === "month" ? "&period=month" : ""}`;
 async function rankingPage(scope) {
   const gen = ++rkGen;
   rkLast = null;
-  const r = await api(`ranking?scope=${scope}`);
+  const per = rkPer();
+  const r = await api(rkUrl(scope, per));
   if (gen !== rkGen) return;
   show(
     heading("Ranking", L("Puntos ganados en el Club. Canjear premios no te hace bajar.", "Points earned in the Club. Redeeming rewards doesn't move you down.")) +
       `<div class="tabs rk-tabs"><a href="#ranking" class="${scope === "global" ? "active" : ""}">${L("Todo el Club", "Whole Club")}</a><a href="#ranking/amigos" class="${scope === "friends" ? "active" : ""}">${L("Amigos", "Friends")}</a></div>
-       <div class="rk-bar"><span class="rk-live" title="${L("Se actualiza solo", "Updates by itself")}"><i aria-hidden="true"></i>${L("En directo", "Live")}</span></div>
+       ${catalog.monthly ? `<div class="tabs rk-per" role="tablist"><a href="#" data-per="month" role="tab" class="${per === "month" ? "active" : ""}">${L("Este mes", "This month")}</a><a href="#" data-per="all" role="tab" class="${per === "all" ? "active" : ""}">${L("Siempre", "All time")}</a></div>` : ""}
+       <div id="rk-won"></div><div class="rk-bar"><span class="rk-live" title="${L("Se actualiza solo", "Updates by itself")}"><i aria-hidden="true"></i>${L("En directo", "Live")}</span></div>
        <div id="rk-me" aria-live="polite"></div><ol id="rk-list" class="rk-list"></ol><div id="rk-foot"></div>`,
+  );
+  $$(".rk-per a").forEach(
+    (a) =>
+      (a.onclick = (e) => {
+        e.preventDefault();
+        if (rkPeriod === a.dataset.per) return;
+        rkPeriod = a.dataset.per;
+        rankingPage(scope);
+      }),
   );
   rkDraw(r);
   rkPoll(gen);
@@ -2705,7 +2762,7 @@ async function rkFetch(gen, force) {
   const s = rkLast;
   if (!s) return;
   try {
-    const r = await api(`ranking?scope=${s.scope}${force ? "" : "&v=" + encodeURIComponent(s.v)}`);
+    const r = await api(`${rkUrl(s.scope, s.period === "month" ? "month" : "all")}${force ? "" : "&v=" + encodeURIComponent(s.v)}`);
     if (gen !== rkGen || document.body.dataset.page !== "ranking" || !$("#rk-list")) return;
     if (!r.same) rkDraw(r);
   } catch {}
@@ -2724,8 +2781,9 @@ document.addEventListener("visibilitychange", () => {
 });
 const ptsWord = (n) => (n === 1 ? L("punto", "point") : L("puntos", "points"));
 function rkDraw(r) {
-  const prev = rkLast && rkLast.scope === r.scope ? rkLast : null;
+  const prev = rkLast && rkLast.scope === r.scope && rkLast.period === r.period ? rkLast : null;
   rkLast = r;
+  $("#rk-won").innerHTML = rkWon(r);
   $("#rk-me").innerHTML = rkMe(r);
   rkList(r);
   $("#rk-foot").innerHTML = rkFoot(r);
@@ -2757,11 +2815,36 @@ function rkDraw(r) {
         }),
   );
 }
+// Aviso solo para quien ganó un mes y aún no ha recogido el premio.
+function rkWon(r) {
+  const w = r.won;
+  if (!w) return "";
+  return `<div class="rk-won"><strong>${L(`¡Ganaste el ${placeWord(w.place)} puesto de ${monthWord(w.month)}!`, `You won ${placeWord(w.place)} place for ${monthWord(w.month)}!`)}</strong><span>${L(`Pasa por el local a por tu premio: ${esc(w.prize)}.`, `Drop by the shop to pick up your prize: ${esc(w.prize)}.`)}</span></div>`;
+}
+// Premios del mes, días que quedan y lo que le falta a este socio para el top 3.
+function rkMonth(r) {
+  const m = r.month;
+  if (!m) return "";
+  const prizes = m.prizes.map((x) => `<li${r.me && r.me.r === x.place ? ` class="me"` : ""}><b>${placeWord(x.place)}</b> <span>${esc(x.name)}</span></li>`).join("");
+  const msg = !r.me
+    ? L(`Suma ${nf(m.minPoints)} puntos este mes para optar al premio.`, `Earn ${nf(m.minPoints)} points this month to qualify.`)
+    : m.gap > 0
+      ? m.prizes.some((x) => x.place === r.me.r) && r.me.p < m.minPoints
+        ? L(`Te faltan <b>${nf(m.gap)}</b> ${ptsWord(m.gap)} para optar al premio.`, `You need <b>${nf(m.gap)}</b> ${ptsWord(m.gap)} to qualify for the prize.`)
+        : L(`Te faltan <b>${nf(m.gap)}</b> ${ptsWord(m.gap)} para entrar en el top ${m.top}.`, `You need <b>${nf(m.gap)}</b> ${ptsWord(m.gap)} to reach the top ${m.top}.`)
+      : m.prize
+        ? L(`¡Vas con premio! Ahora: ${esc(m.prize)}.`, `You're in the prizes! Right now: ${esc(m.prize)}.`)
+        : "";
+  return `<div class="rk-month"><p class="rk-left"><b>${L(`Quedan ${m.left} ${m.left === 1 ? "día" : "días"}`, `${m.left} ${m.left === 1 ? "day" : "days"} left`)}</b> · ${esc(m.announce || "")}</p><ul class="rk-prizes">${prizes}</ul>${msg ? `<p class="rk-need">${msg}</p>` : ""}<small>${L(`Mínimo ${nf(m.minPoints)} puntos en el mes. Si empatáis, gana quien llegó antes.`, `Minimum ${nf(m.minPoints)} points in the month. Ties go to whoever got there first.`)}</small></div>`;
+}
 function rkMe(r) {
   const friends = r.scope === "friends",
-    per = L("en total", "in total");
+    month = r.period === "month",
+    per = month ? L("este mes", "this month") : L("en total", "in total");
   if (r.me) {
-    const gap = r.me.ahead
+    const gap = month
+      ? ""
+      : r.me.ahead
       ? L(
           `Te faltan <b>${nf(r.me.ahead.gap)}</b> ${ptsWord(r.me.ahead.gap)} para adelantar a <b>${esc(r.me.ahead.n)}</b>`,
           `You need <b>${nf(r.me.ahead.gap)}</b> ${ptsWord(r.me.ahead.gap)} to overtake <b>${esc(r.me.ahead.n)}</b>`,
@@ -2772,11 +2855,12 @@ function rkMe(r) {
           ? L("Añade a tus amigos para competir con ellos.", "Add your friends to compete with them.")
           : "";
     return `<div class="rk-me"><div class="rk-pos"><small>${friends ? L("Entre tus amigos", "Among your friends") : L("Tu puesto", "Your position")}</small><strong>${r.me.r}<sup>${L("º", "")}</sup></strong><span>${L(`de ${nf(r.total)}`, `of ${nf(r.total)}`)}</span></div>
-      <div class="rk-pts"><strong>${nf(r.me.p)}</strong><span>${ptsWord(r.me.p)} ${per}</span></div>${gap ? `<p class="rk-gap">${gap}</p>` : ""}</div>`;
+      <div class="rk-pts"><strong>${nf(r.me.p)}</strong><span>${ptsWord(r.me.p)} ${per}</span></div>${gap ? `<p class="rk-gap">${gap}</p>` : ""}</div>${month ? rkMonth(r) : ""}`;
   }
   if (r.building) return `<div class="rk-me rk-off"><p>${L("Preparando el ranking…", "Getting the ranking ready…")}</p></div>`;
   if (!friends && r.hidden)
     return `<div class="rk-me rk-off"><p>${L("No sales en el ranking de todo el Club. Tus amigos sí te ven.", "You're hidden from the whole-Club ranking. Your friends can still see you.")}</p><button type="button" class="btn secondary" id="rk-unhide">${L("Volver a salir", "Show me again")}</button></div>`;
+  if (month && r.listed) return `<div class="rk-me rk-off"><p>${L("Aún no tienes puntos este mes.", "No points yet this month.")}</p></div>${rkMonth(r)}`;
   return `<div class="rk-me rk-off"><p>${L("Aún no sales en el ranking. Apareces en cuanto sumes tus primeros puntos.", "You're not on the ranking yet. You'll appear once you earn your first points.")}</p></div>`;
 }
 // La cara de cada socio: su foto de perfil o su inicial, con la insignia de su liga.
@@ -2891,10 +2975,25 @@ async function rkMini() {
     el.hidden = false;
   } catch {}
 }
-function rewardRow(r, balance) {
-  const can = user && balance >= r.cost;
-  return `<div class="rw${can ? " can" : ""}"><span class="rw-ic">${svg(ICONS[r.icon] || ICONS.gift)}</span><div><strong>${esc(r.name)}</strong><span>${esc(r.desc)}</span>${
-    user && !can ? `<div class="md-bar"><i style="width:${Math.max(4, Math.round((balance / r.cost) * 100))}%"></i></div>` : ""
+// Mejoras: extras para tu próxima cita, a mitad de precio o de regalo. Con el ahorro en €.
+function mejorasBlock(balance, league, open) {
+  const list = catalog.rewards.filter((r) => r.kind === "mejora");
+  if (!list.length) return "";
+  const first = list.find((r) => r.id === "mejora-barba") || list[0];
+  return (
+    `<p class="section-label">Sube de nivel tu corte</p><div class="rw-list">${list.map((r) => rewardRow(r, balance, league, open)).join("")}</div>` +
+    `<p class="ag-free">${esc(first.name.replace(/ a mitad de precio$/, ""))}${first.gift ? "" : ": a mitad de precio"} por ${nf(first.cost)} puntos.</p>`
+  );
+}
+function rewardRow(r, balance, league, open = []) {
+  const lg = r.minLeague ? catalog.leagues.findIndex((l) => l.id === r.minLeague) : -1;
+  const locked = user && lg > 0 && (league?.index ?? 0) < lg;
+  const taken = open.some((x) => x.reward.id === r.id);
+  const save = r.kind === "mejora" ? (r.gift ? `Te regalamos ${euro(r.valueEur)} en producto` : `Ahorras ${euro(r.valueEur)}: pagas ${euro(r.payEur)}`) : "";
+  const note = [save, r.requires, locked ? `Desde la liga ${catalog.leagues[lg].name}` : "", taken ? "Ya lo tienes canjeado" : ""].filter(Boolean).join(" · ");
+  const can = user && balance >= r.cost && !locked && !taken;
+  return `<div class="rw${can ? " can" : ""}"><span class="rw-ic">${svg(ICONS[r.icon] || ICONS.gift)}</span><div><strong>${esc(r.name)}</strong><span>${esc(r.desc)}</span>${note ? `<span class="rw-save">${esc(note)}</span>` : ""}${
+    user && !can && !locked && !taken ? `<div class="md-bar"><i style="width:${Math.max(4, Math.round((balance / r.cost) * 100))}%"></i></div>` : ""
   }</div>${can ? `<button type="button" class="rw-btn" data-redeem="${esc(r.id)}">Canjear<small>${nf(r.cost)} pts</small></button>` : `<span class="rw-cost">${nf(r.cost)}<small>pts</small></span>`}</div>`;
 }
 // Recorta la foto en cuadrado y la deja en ~20 KB.
@@ -3304,7 +3403,18 @@ const supImg = (p, cls = "") => (p.img ? `<img class="${cls}" src="/api/supply/$
 const supName = (p) => p.nombre + (p.variante ? " · " + p.variante : "");
 // Precio final que calcula el servidor: promo de novasupply.es o descuento de socio (el mejor, no se suman).
 const supUnit = (p) => (p.precioFinal != null ? p.precioFinal : p.precio);
-const supPrice = (p) => (supUnit(p) < p.precio ? `<s>${euro(p.precio)}</s> <b>${euro(supUnit(p))}</b>` : `<b>${euro(p.precio)}</b>`);
+const supPrice = (p) => (supUnit(p) < p.precio ? `<s>${euro(p.precio)}</s> <b>${euro(supUnit(p))}</b>` : `<b>${euro(p.precio)}</b>`) + (p.aplicado === "liga" && shopData?.league ? ` <span class="sup-liga">${L(`Tu liga: −${shopData.league.pct} %`, `Your league: −${shopData.league.pct}%`)}</span>` : "");
+// Estado de un drop para el cliente: acceso anticipado, drop abierto o cuenta atrás hasta que entra su liga.
+function supDrop(p) {
+  const d = p.drop;
+  if (!d) return "";
+  const at = (st) => `${st.slice(8, 10)}/${st.slice(5, 7)} ${st.slice(11)}`;
+  if (d.early) return `<span class="sup-promo">${L("Acceso anticipado", "Early access")}</span>`;
+  if (d.open) return `<span class="sup-promo">${L("Drop abierto", "Drop open")}</span>`;
+  const h = Math.max(0, d.msLeft) / 3600000,
+    left = h >= 48 ? L(`${Math.ceil(h / 24)} días`, `${Math.ceil(h / 24)} days`) : h >= 1 ? `${Math.floor(h)} h ${Math.round((h % 1) * 60)} min` : `${Math.max(1, Math.round(h * 60))} min`;
+  return `<span class="sup-promo">${d.earlyHours ? L(`Tu liga entra ${d.earlyHours} h antes · `, `Your league enters ${d.earlyHours} h early · `) : ""}${L(`Abre ${at(d.myOpensAt)} (en ${left})`, `Opens ${at(d.myOpensAt)} (in ${left})`)}</span>`;
+}
 // «Black Friday · Del 23 al 30 de noviembre» (solo si esa prenda tiene la promo aplicada).
 const supPromo = (p, shop) => (p.aplicado === "promo" && shop?.oferta ? `<span class="sup-promo">${esc(shop.oferta.nombre)} · ${esc(shop.oferta.fechas)}</span>` : "");
 const cartTotal = (shop) => Math.round(cart.reduce((a, l) => a + supUnit(shop.prendas.find((p) => p.id === l.prenda) || { precio: 0 }) * l.cantidad, 0) * 100) / 100;
@@ -3337,6 +3447,7 @@ function supplyCartBox(shop) {
       .join("")}
     <div class="sup-total"><span>Total</span><strong>${euro(total)}</strong></div>
     ${cart.some((l) => shop.prendas.find((p) => p.id === l.prenda)?.aplicado === "socio") ? `<p class="mem-hint">${L(`Incluye tu ${shop.discountPct} % de descuento de socio NOVA+.`, `Includes your ${shop.discountPct}% NOVA+ member discount.`)}</p>` : ""}
+    ${cart.some((l) => shop.prendas.find((p) => p.id === l.prenda)?.aplicado === "liga") ? `<p class="mem-hint">${L(`Incluye tu descuento de liga ${esc(shop.league.name)} (−${shop.league.pct} %). No se suma a otros descuentos: se aplica el mejor.`, `Includes your ${esc(shop.league.name)} league discount (−${shop.league.pct}%). It doesn't stack with other discounts: the best one applies.`)}</p>` : ""}
     ${cart.some((l) => shop.prendas.find((p) => p.id === l.prenda)?.aplicado === "promo") ? `<p class="mem-hint">${L(`Incluye la promo ${esc(shop.oferta.nombre)} (${esc(shop.oferta.fechas)}). No se suma al descuento de socio: se aplica el mejor.`, `Includes the ${esc(shop.oferta.nombre)} offer (${esc(shop.oferta.fechas)}). It doesn't stack with the member discount: the better one applies.`)}</p>` : ""}
     <div class="sup-pay">${pays.map(([v, t, d], i) => `<label class="sup-pay-opt"><input type="radio" name="sup-pay" value="${v}" ${i === 0 ? "checked" : ""}><span><b>${t}</b><small>${d}</small></span></label>`).join("")}</div>
     <p class="muted" style="font-size:12px">${L(`Sumas ${nf(Math.round(total * catalog.points.perEuro))} puntos del Club cuando se cobre. Entrega: recoger en el local.`, `You earn ${nf(Math.round(total * catalog.points.perEuro))} Club points once it's paid. Delivery: pick up at the studio.`)}</p>
@@ -3344,7 +3455,8 @@ function supplyCartBox(shop) {
 }
 
 function supplySheet(shop, p, redraw) {
-  const open = p.tallas.filter((t) => t.max > 0);
+  const locked = p.drop && !p.drop.open,
+    open = locked ? [] : p.tallas.filter((t) => t.max > 0);
   const sh = sheet(`<div class="pr-sheet"><span class="pr-big">${supImg(p)}</span>
     <h2>${esc(supName(p))}</h2><p class="pr-price">${supPrice(p)}</p>${supPromo(p, shop) ? `<p class="sup-promo-row">${supPromo(p, shop)}</p>` : ""}
     ${p.descripcion ? `<p>${esc(p.descripcion)}</p>` : ""}
@@ -3353,7 +3465,9 @@ function supplySheet(shop, p, redraw) {
         ? `<p class="section-label">${L("Talla", "Size")}</p><div class="tchips">${p.tallas.map((t) => `<label class="tchip${t.max ? "" : " dis"}"><input type="radio" name="sup-t" value="${esc(t.talla)}" ${t.max ? "" : "disabled"}><span>${esc(t.talla)}</span></label>`).join("")}</div>
       <label for="sup-q">${L("Cuántas", "How many")}</label><select id="sup-q"></select>
       <button type="button" class="btn wide" id="sup-add" style="margin-top:14px">${L("Añadir al pedido", "Add to order")}</button>`
-        : `<p class="warning">${L("Ahora mismo no queda ninguna talla.", "No sizes left right now.")}</p>`
+        : locked
+          ? `<p class="warning">${supDrop(p)}</p>`
+          : `<p class="warning">${L("Ahora mismo no queda ninguna talla.", "No sizes left right now.")}</p>`
     }
     <p class="muted" style="font-size:12px">${L("Se recoge en el local. Se paga allí o, si quieres, online.", "Pick-up at the studio. Pay there or, if you prefer, online.")}</p></div>`);
   const q = sh.el.querySelector("#sup-q");
@@ -3401,9 +3515,10 @@ async function supplyPage() {
       back("home", "Inicio") +
         heading("NOVA Supply", L("La ropa de la casa. La pides aquí y la recoges en el local, en tu cita o cuando quieras.", "The house clothing. Order here and pick it up at the studio, at your visit or whenever you like.")) +
         (shop.discountPct ? `<p class="mem-hint">${L(`Como socio NOVA+ tienes ${shop.discountPct} % de descuento (si hay promo, se aplica la mejor de las dos): ya está en los precios.`, `As a NOVA+ member you get ${shop.discountPct}% off (if there's an offer, the better of the two applies): it's already in the prices.`)}</p>` : "") +
+        (shop.league ? `<p class="mem-hint">${L(`Tu liga ${esc(shop.league.name)}: −${shop.league.pct} % en las prendas (si hay otro descuento, se aplica el mejor).`, `Your ${esc(shop.league.name)} league: −${shop.league.pct}% on garments (if another discount applies, the best one is used).`)}${shop.earlyHours ? " " + L(`Tu liga entra a los drops ${shop.earlyHours} h antes.`, `Your league enters drops ${shop.earlyHours} h early.`) : ""}</p>` : "") +
         (shop.oferta?.activa ? `<p class="mem-hint">${esc(shop.oferta.nombre)} · ${esc(shop.oferta.fechas)}: −${shop.oferta.descuento} %</p>` : "") +
         (shop.prendas.length
-          ? `<div class="pr-grid">${shop.prendas.map((p) => `<button type="button" class="pr-card" data-sup="${esc(p.id)}"><span class="pr-pic">${supImg(p)}</span><strong>${esc(supName(p))}</strong><span class="pr-p">${supPrice(p)}</span>${supPromo(p, shop)}</button>`).join("")}</div>`
+          ? `<div class="pr-grid">${shop.prendas.map((p) => `<button type="button" class="pr-card" data-sup="${esc(p.id)}"><span class="pr-pic">${supImg(p)}</span><strong>${esc(supName(p))}</strong><span class="pr-p">${supPrice(p)}</span>${supPromo(p, shop)}${supDrop(p)}</button>`).join("")}</div>`
           : `<p class="ag-free">${L("Ahora mismo no hay prendas para pedir. Vuelve pronto.", "Nothing to order right now. Check back soon.")}</p>`) +
         `<div id="sup-cart">${shop.prendas.length ? supplyCartBox(shop) : ""}</div>` +
         (orders.length

@@ -462,9 +462,10 @@ async function staffAgenda() {
     hashAt = location.hash,
     grid = view === "week" || view === "month";
   const [from, to] = grid ? agRange(view, staffDay) : [staffDay, staffDay];
-  const [r, rd] = await Promise.all([
+  const [r, rd, rk] = await Promise.all([
     api(grid ? `staff/range?from=${from}&to=${to}` : "staff/day?date=" + staffDay),
     staff.caja ? { pending: [] } : api("staff/redemptions").catch(() => ({ pending: [] })),
+    staff.caja ? null : api("staff/ranking").catch(() => null),
   ]);
   agTeam = r.providers;
   const today = salonDate(),
@@ -477,7 +478,32 @@ async function staffAgenda() {
   const canjes = rd.pending.length
     ? `<section class="ag-col"><div class="ag-head"><h2>Premios por entregar</h2><span>${rd.pending.length}</span></div>${rd.pending
         .map(
-          (x) => `<div class="ag-item rd-item"><time>${esc(x.id)}</time><div><strong>${esc(x.reward.name)}</strong><span>${esc(x.name || x.email)} · ${nf(x.reward.cost)} pts</span></div><span class="seg"><button type="button" class="small" data-rd="${esc(x.id)}" data-st="done">Entregado</button></span></div>`,
+          (x) => `<div class="ag-item rd-item"><time>${esc(x.id)}</time><div><strong>${esc(x.reward.name)}</strong>${
+            x.reward.kind === "mejora" ? `<span><b>Mejora:</b> ${esc(x.reward.gift ? "entrega una muestra" : `${(x.reward.serviceName || "servicio").toLowerCase()} al ${x.reward.discountPct} % — cobra solo ${euro(x.reward.payEur)}`)}</span>` : ""
+          }<span>${esc(x.name || x.email)} · ${nf(x.reward.cost)} pts</span></div><span class="seg"><button type="button" class="small" data-rd="${esc(x.id)}" data-st="done">Entregado</button></span></div>`,
+        )
+        .join("")}</section>`
+    : "";
+  // Ranking del mes: el top de ahora y a quién entregar el premio del mes pasado.
+  const mesName = (id) => cap(new Date(Number(id.slice(0, 4)), Number(id.slice(5)) - 1, 1).toLocaleDateString("es", { month: "long", year: "numeric" }));
+  const rkm = rk?.enabled
+    ? `<section class="ag-col rk-staff"><div class="ag-head"><h2>Ranking del mes</h2><span>${esc(mesName(rk.month))} · quedan ${rk.left} d</span></div>${
+        rk.top.length
+          ? rk.top.map((x) => `<div class="ag-item"><time>${x.r}º</time><div><strong>${esc(x.n)}</strong><span>${nf(x.p)} pts${x.ok ? "" : ` · aún no llega a ${nf(rk.minPoints)}`}</span></div></div>`).join("")
+          : `<p class="muted">Aún no hay puntos este mes.</p>`
+      }${rk.winners
+        .map(
+          (w) => `<div class="ag-head"><h2>Ganadores de ${esc(mesName(w.month))}</h2></div>${
+            w.winners.length
+              ? w.winners
+                  .map(
+                    (x) => `<div class="ag-item rd-item"><time>${x.place}º</time><div><strong>${esc(x.name)} · ${esc(x.prize.name)}</strong><span>${nf(x.pts)} pts · ${esc(x.contact || "sin contacto")}${x.phone && x.phone !== x.contact ? " · " + esc(x.phone) : ""}</span>${
+                      x.delivered ? `<span>Entregado${x.by ? " por " + esc(x.by) : ""}${x.at ? " · " + esc(x.at) : ""}</span>` : ""
+                    }</div>${x.delivered ? "" : `<span class="seg"><button type="button" class="small" data-rkm="${esc(w.month)}" data-place="${x.place}">Entregado</button></span>`}</div>`,
+                  )
+                  .join("")
+              : `<p class="muted">Nadie llegó a ${nf(rk.minPoints)} puntos.</p>`
+          }`,
         )
         .join("")}</section>`
     : "";
@@ -514,9 +540,9 @@ async function staffAgenda() {
       (strip ? `<div class="day-strip" id="strip">${strip}</div>` : "") +
       (staff.caja ? "" : `<div class="staff-bar"><button type="button" class="btn" id="new-bk">+ Cita</button><button type="button" class="btn secondary" id="new-block">Bloquear hora</button><button type="button" class="btn secondary" id="new-off">Vacaciones</button></div>`) +
       sum +
-      (view === "list" ? canjes : "") +
+      (view === "list" ? canjes + rkm : "") +
       body +
-      (view === "list" ? "" : canjes) +
+      (view === "list" ? "" : canjes + rkm) +
       `</div>` +
       (staff.caja
         ? ""
@@ -611,6 +637,20 @@ async function staffAgenda() {
         try {
           await api("staff/redemptions/" + b.dataset.rd, { status: b.dataset.st });
           toast("Premio entregado.");
+          render();
+        } catch (e) {
+          b.disabled = false;
+          toast(e.message);
+        }
+      }),
+  );
+  $$("[data-rkm]").forEach(
+    (b) =>
+      (b.onclick = async () => {
+        b.disabled = true;
+        try {
+          await api("staff/ranking/entregado", { month: b.dataset.rkm, place: Number(b.dataset.place) });
+          toast("Premio del mes entregado.");
           render();
         } catch (e) {
           b.disabled = false;
@@ -880,6 +920,8 @@ async function staffResumen() {
         <li><span>De ese ingreso, ya cobrado en caja</span><b>${euro(b.collected)}</b></li>
         ${recRow}
       </ul>
+      <p class="section-label">Mejoras del Club</p>
+      <ul class="caja-rows en-lines"><li><span>Mejoras canjeadas este mes (entregadas)</span><b>${r.club.mejoras}</b></li><li><span>Ticket extra generado (lo cobrado en la mejora, sin el descuento)</span><b>${euro(r.club.ticketExtra)}</b></li></ul>
       <p class="section-label">Tienda de la app</p>
       <ul class="caja-rows en-lines"><li><span>Pedidos pagados (${sh.units} ${sh.units === 1 ? "unidad" : "unidades"})</span><b>${sh.count} · ${euro(sh.total)}</b></li></ul>
       <p class="section-label">Ahorro frente a Booksy</p>
@@ -1888,7 +1930,7 @@ function pedidoCards(list, owner) {
         if (owner) act.push(`<button type="button" class="tr-del" data-od="${esc(o.id)}" data-st="cancelado" data-sure-msg="Pulsa otra vez: se deshace la venta y las unidades vuelven al stock">Cancelar pedido</button>`);
       }
       return `<div class="card od-card"><div class="tr-item-top"><div><strong>${esc(o.name || o.email)}</strong><span>${o.items.map((l) => esc(l.nombre) + " · " + esc(l.talla) + (l.cantidad > 1 ? " × " + l.cantidad : "")).join(", ")}</span></div><span class="appt-state ${cls}">${st}</span></div>
-        <p class="tr-line muted">${euro(o.total)}${o.discountPct ? ` (socio −${o.discountPct} %)` : ""} · ${pago} · ${o.booking ? "en la cita " + esc(o.booking) : "recoge en el local"} · ${esc(shortDate(String(o.created).slice(0, 10)))} · ref. <b>${esc(o.id)}</b></p>
+        <p class="tr-line muted">${euro(o.total)}${o.discountPct ? ` (socio −${o.discountPct} %)` : ""}${o.leagueDiscount ? ` (Liga ${esc(o.leagueDiscount.league)} −${o.leagueDiscount.pct} %)` : ""} · ${pago} · ${o.booking ? "en la cita " + esc(o.booking) : "recoge en el local"} · ${esc(shortDate(String(o.created).slice(0, 10)))} · ref. <b>${esc(o.id)}</b></p>
         ${o.email ? `<p class="tr-line muted">${esc(o.email)}${o.phone ? " · " + esc(o.phone) : ""}</p>` : ""}
         ${o.note ? `<p class="tr-line">${esc(o.note)}</p>` : ""}
         ${o.puntos ? `<p class="tr-line muted">+${nf(o.puntos)} puntos del Club</p>` : ""}
@@ -2191,6 +2233,7 @@ function prendaSheet(p, r) {
       <div class="form-row2"><div><label for="rp-c">Color <small>(una palabra)</small></label><input id="rp-c" name="color" maxlength="20" value="${esc(p?.color || "")}" placeholder="gris"></div>
       <div><label for="rp-p">Precio (€)</label><input id="rp-p" name="precio" inputmode="decimal" value="${p ? (p.precio != null ? Number(p.precio).toFixed(2).replace(".", ",") : "") : ""}"></div></div>
       <label for="rp-d">Descripción <small>(la ven los clientes en la app)</small></label><textarea id="rp-d" name="descripcion" rows="3" maxlength="300" placeholder="Algodón pesado, corte boxy…">${esc(p?.descripcion || "")}</textarea>
+      <label for="rp-o">Drop: abre en la app el <small>(solo con «Próximamente». Las ligas con acceso anticipado compran antes. Vacío = sin fecha)</small></label><input id="rp-o" name="opensAt" type="datetime-local" value="${esc(String(p?.opensAt || "").replace(" ", "T"))}">
       <label for="rp-e">Estado <small>(«Oculta» = inactiva: los clientes no la ven)</small></label><select id="rp-e" name="estado">${Object.entries(ESTADO_ROPA)
         .map(([k, [l]]) => `<option value="${k}" ${(p?.estado || "disponible") === k ? "selected" : ""}>${l}</option>`)
         .join("")}</select>
@@ -2252,7 +2295,7 @@ function prendaSheet(p, r) {
       tallas = TALLAS.filter((t) => d.get("t-" + t)),
       stock = Object.fromEntries(tallas.map((t) => [t, String(d.get("s-" + t) || "").trim()]));
     try {
-      await api("staff/ropa/prenda", { id: p?.id, nombre: d.get("nombre"), variante: d.get("variante"), color: d.get("color"), precio: d.get("precio"), estado: d.get("estado"), descripcion: d.get("descripcion"), tallas, stock, foto: d.get("foto") || "", photo, quitarFoto: quitar });
+      await api("staff/ropa/prenda", { id: p?.id, nombre: d.get("nombre"), variante: d.get("variante"), color: d.get("color"), precio: d.get("precio"), estado: d.get("estado"), descripcion: d.get("descripcion"), opensAt: d.get("opensAt") || "", tallas, stock, foto: d.get("foto") || "", photo, quitarFoto: quitar });
       sh.close();
       toast("Guardado. Ya se ve en la tienda.");
       render();

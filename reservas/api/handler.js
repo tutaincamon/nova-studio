@@ -1,12 +1,13 @@
 // Una sola función para toda la API: vercel.json manda aquí /api/<lo que sea>.
 import crypto from "node:crypto";
 import { cmd, pipe, getJSON, setJSON, hgetall, usingMemory, scanKeys, dumpKeys, claim, hit } from "./_lib/store.js";
-import { SERVICES, PROVIDERS, RULES, BUSINESS, POINTS, MEDALS, REWARDS, COMMISSION, TRAINING, EXTRAS, PAY_METHODS, SHOP, MEMBERSHIP, RESUMEN, publicCatalog } from "./_lib/config.js";
+import { MONTHLY, LEAGUES, SERVICES, PROVIDERS, RULES, BUSINESS, POINTS, MEDALS, REWARDS, COMMISSION, TRAINING, EXTRAS, PAY_METHODS, SHOP, MEMBERSHIP, RESUMEN, publicCatalog } from "./_lib/config.js";
 import * as T from "./_lib/time.js";
 import { codeMail, send, sendDetailed, sendSms, sendWhatsApp, shell, bookingLines, mailReady } from "./_lib/mail.js";
 import * as Card from "./_lib/stripe.js";
 import * as Sup from "./_lib/supply.js";
 import * as Shop from "./_lib/shop.js";
+import { leaguePerks, leagueAt } from "./_lib/league.js";
 import * as Of from "./_lib/oferta.js";
 import { accessPolicy, MAIL_NOT_READY } from "./_lib/access.js";
 import * as Tokens from "./_lib/assistant.js";
@@ -15,6 +16,8 @@ import * as M from "./_lib/membership.js";
 import { ensureDemoSeed } from "./_lib/demo-seed.js";
 import { serveMcp } from "./_lib/mcp.js";
 import * as R from "./_lib/reengage.js";
+import * as Boost from "./_lib/boost.js";
+import * as Mo from "./_lib/monthly.js";
 import * as CS from "./_lib/clientstats.js";
 
 const ON_VERCEL = !!process.env.VERCEL;
@@ -241,6 +244,27 @@ async function enterAccount(email, { verified = false } = {}) {
   await rankTouch(email);
   return { u, fresh };
 }
+// Correo sin mayúsculas ni «+etiqueta» (a+1@x.com = a@x.com), para comparar a quien se invita a sí mismo.
+const mailKey = (e) => String(e || "").toLowerCase().trim().replace(/\+[^@]*@/, "@");
+// Anti-autoinvitación: se rechaza el código si quien invita y el invitado comparten correo o móvil
+// (en dígitos: el de la cuenta, el índice `phone:` y las fichas de reserva rápida), o si ese móvil ya
+// reservó antes (ficha guest con citas: no es un cliente nuevo). Un guest que luego crea cuenta con el
+// mismo móvil NO se enlaza solo: su ficha g.<móvil>@guest.nova.local sigue aparte (sus puntos de antes no pasan).
+async function noSelfInvite(u, referrerEmail, phone) {
+  const bad = () => fail(400, "Ese código no vale para ti: es tuyo o de alguien que comparte tu móvil o correo.");
+  const ref = await getJSON("user:" + referrerEmail);
+  const mails = [u.email, u.contact].filter(Boolean).map(mailKey);
+  if ([referrerEmail, ref?.contact].filter(Boolean).some((e) => mails.includes(mailKey(e)))) bad();
+  const mine = new Set([phoneDigits(phone || u.phone)].filter((d) => d.length >= 9));
+  if (!mine.size) return;
+  const theirs = new Set([phoneDigits(ref?.phone)]);
+  for (const d of mine) {
+    const owner = await cmd("GET", "phone:" + d);
+    if (owner === referrerEmail) bad();
+    if (owner && owner !== u.email && isGuestMail(owner) && (await cmd("SMEMBERS", "ubk:" + owner)).length) fail(400, "Ese móvil ya tiene citas: el código es solo para clientes nuevos.");
+  }
+  if ([...mine].some((d) => theirs.has(d))) bad();
+}
 // Nombre (el del ranking), teléfono opcional y código del amigo que te invitó.
 async function saveName(u, body) {
   const name = clean(body.name, 60);
@@ -252,8 +276,10 @@ async function saveName(u, body) {
   if (code && !u.referredBy) {
     const referrer = await cmd("GET", "refcode:" + code);
     if (!referrer) fail(400, "Ese código de amigo no existe. Revísalo o bórralo.");
+    if (referrer === u.email) fail(400, "No puedes usar tu propio código.");
+    await noSelfInvite(u, referrer, phone);
     // Solo cuenta como invitación en una cuenta recién hecha (sin citas aún).
-    if (referrer !== u.email && !(await cmd("SMEMBERS", "ubk:" + u.email)).length) by = referrer;
+    if (!(await cmd("SMEMBERS", "ubk:" + u.email)).length) by = referrer;
   }
   const first = !u.name;
   u = { ...u, name, phone, ...(by ? { referredBy: by } : {}) };
@@ -302,6 +328,9 @@ function longestMonthRun(months) {
   return best;
 }
 
+// Cita completada para los referidos: confirmada y marcada «Vino» o cobrada. Nunca «No vino» ni cancelada.
+const isCompleted = (b) => b.kind === "booking" && b.status === "confirmed" && b.attendance !== "absent" && (b.attendance === "done" || !!b.pay);
+
 async function clubOf(u) {
   const now = T.nowLocal();
   const mine = await bookingsByIds(await cmd("SMEMBERS", "ubk:" + u.email));
@@ -320,13 +349,20 @@ async function clubOf(u) {
     for (let i = 0; i < friendEmails.length; i++) {
       const theirs = await bookingsByIds(lists[i] || []);
       const firstCut = theirs
-        .filter((b) => b.kind === "booking" && b.status === "confirmed" && b.attendance === "done")
+        .filter(isCompleted)
         .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start))[0];
       const fu = users[i] ? JSON.parse(users[i]) : {};
       friends.push({ name: String(fu.name || "Amigo").split(" ")[0], date: firstCut?.date || "", counted: !!firstCut });
     }
   }
   const counted = friends.filter((f) => f.counted);
+  // Si te invitó un amigo: su regalo llega con tu primera cita completada (un solo regalo, siempre derivado de las citas).
+  let welcome = null;
+  if (u.referredBy && POINTS.friendWelcome > 0) {
+    const first = mine.filter(isCompleted).sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start))[0];
+    const inv = await getJSON("user:" + u.referredBy);
+    welcome = { name: String(inv?.name || "Un amigo").split(" ")[0], pts: POINTS.friendWelcome, date: first?.date || "", counted: !!first };
+  }
 
   // Compras en NOVA Supply que el equipo ha apuntado a su cuenta.
   const purchases = (await bookingsByIds2("sh:", await cmd("SMEMBERS", "ush:" + u.email))).sort((a, b) => b.created.localeCompare(a.created));
@@ -358,9 +394,13 @@ async function clubOf(u) {
 
   // Movimientos de puntos, del más reciente al más antiguo.
   const moves = [
-    ...done.map((b) => ({ when: b.date + " " + b.start, text: b.service.name, pts: pointsOf(b) })),
-    ...purchases.map((p) => ({ when: p.created, text: `NOVA Supply · ${p.items} ${p.items === 1 ? "prenda" : "prendas"}`, pts: p.points })),
+    ...done.map((b) => {
+      const i = pointsInfo(b);
+      return { when: b.date + " " + b.start, text: b.service.name, pts: i.pts, ...(i.tags.length ? { why: i.tags.join(" · ") } : {}) };
+    }),
+    ...purchases.map((p) => ({ when: p.created, text: `NOVA Supply · ${p.items} ${p.items === 1 ? "prenda" : "prendas"}`, pts: p.points, ...(p.boost ? { why: p.boost } : {}) })),
     ...counted.map((f) => ({ when: f.date + " 23:59", text: `Amigo: ${f.name}`, pts: POINTS.perFriend })),
+    ...(welcome?.counted ? [{ when: welcome.date + " 23:59", text: `Regalo de ${welcome.name}`, pts: welcome.pts }] : []),
     ...redemptions.filter((r) => r.status !== "canceled").map((r) => ({ when: r.created, text: `Canje: ${r.reward.name}`, pts: -r.reward.cost })),
     { when: String(u.created || ""), text: "Bienvenida al Club", pts: POINTS.welcome },
   ].sort((a, b) => b.when.localeCompare(a.when));
@@ -372,16 +412,26 @@ async function clubOf(u) {
     done.reduce((a, b) => a + pointsOf(b), 0) +
     purchases.reduce((a, p) => a + p.points, 0) +
     counted.length * POINTS.perFriend +
+    (welcome?.counted ? welcome.pts : 0) +
     medalBonus;
   const spent = redemptions.filter((r) => r.status !== "canceled").reduce((a, r) => a + r.reward.cost, 0);
-  return { metrics, medals, friends, earned, spent, balance: earned - spent, redemptions, moves: moves.slice(0, 40) };
+  // Puntos por mes (ranking mensual): solo movimientos con fecha de actividad; sin bienvenida ni medallas. Siempre recalculable.
+  const dated = [
+    ...done.map((b) => ({ when: b.date + " " + b.start, pts: pointsOf(b) })),
+    ...purchases.map((p) => ({ when: `${p.date} ${String(p.created).slice(11, 16) || "00:00"}`, pts: p.points })),
+    ...counted.map((f) => ({ when: f.date + " 23:59", pts: POINTS.perFriend })),
+    ...(welcome?.counted ? [{ when: welcome.date + " 23:59", pts: welcome.pts }] : []),
+  ];
+  return { metrics, medals, friends, welcome, earned, spent, balance: earned - spent, redemptions, byMonth: Mo.lastMonths(Mo.byMonth(dated)), moves: moves.slice(0, 40) };
 }
 // Puntos de una cita cobrada: lo que se pagó en caja × puntos por euro.
-function pointsOf(b) {
+// Lleva el extra de horas flojas y de servicio premium según la fecha/hora de la cita (POINTS.boost).
+function pointsInfo(b) {
   // Una cita incluida en la membresía se cobra a 0 €, pero el socio sigue sumando puntos por el valor del servicio.
   const price = b.membership?.included ? (b.service.price ?? 15) : (b.pay?.amount ?? b.service.price ?? SVCS.find((s) => s.id === b.service.id)?.price ?? 15);
-  return Math.round(price * POINTS.perEuro);
+  return Boost.bookingPoints(price, b.service.id, b.date, b.start);
 }
+const pointsOf = (b) => pointsInfo(b).pts;
 async function bookingsByIds2(prefix, ids) {
   if (!ids.length) return [];
   const raw = await cmd("MGET", ...ids.map((id) => prefix + id));
@@ -399,7 +449,7 @@ async function bookingsByIds2(prefix, ids) {
 // y no es del equipo. Las cuentas que crea el equipo al apuntar una cita no
 // salen hasta que su dueño entra. Sale el nombre o apodo que eligió el socio.
 const RANK_TOP = 50;
-const RANK_V = 4; // subir si cambia cómo se calcula: el ranking se rehace solo
+const RANK_V = 6; // subir si cambia cómo se calcula: el ranking se rehace solo
 const rankCfg = () => sha(JSON.stringify([RANK_V, POINTS, MEDALS.map((m) => [m.id, m.metric, m.goal, m.bonus])])).slice(0, 12);
 // Tal cual lo escribió el socio (su nombre o un apodo), hasta 20 letras.
 // Si pasa de 20, se corta en la última palabra entera.
@@ -436,6 +486,7 @@ async function syncRank(email, team) {
     c: dayOf(u.created),
     ...(c.metrics.year ? { y: 1 } : {}),
     ...(u.rankHidden ? { h: 1 } : {}),
+    ...(Object.keys(c.byMonth).length ? { m: c.byMonth } : {}), // { "2026-12": [puntos del mes, minuto del último movimiento] }
     ...(u.photo ? { ph: sha(u.photo).slice(0, 8) } : {}), // cambia con la foto: el móvil la vuelve a pedir
   };
   const s = JSON.stringify(e);
@@ -446,12 +497,19 @@ async function syncRank(email, team) {
     ["INCR", "lb:ver"],
   ];
   ops.push(e.h ? ["ZREM", "lb:all", email] : ["ZADD", "lb:all", e.a, email]);
+  // Listas del mes: lb:m:<AAAA-MM>. Quien se oculta (o ya no tiene puntos ese mes) sale de ellas.
+  const before = rankEntry(old)?.m || {};
+  for (const m of new Set([...Object.keys(before), ...Object.keys(e.m || {})])) {
+    if (e.h || !e.m?.[m]) ops.push(["ZREM", "lb:m:" + m, email]);
+    else ops.push(["ZADD", "lb:m:" + m, Mo.score(...e.m[m]), email], ["EXPIRE", "lb:m:" + m, 400 * 86400]);
+  }
   await pipe(ops);
   return u;
 }
 async function rankDrop(email) {
-  const id = rankEntry(await cmd("HGET", "lb:u", email))?.id;
-  await pipe([["HDEL", "lb:u", email], ["ZREM", "lb:all", email], ...(id ? [["HDEL", "lb:id", id]] : []), ["INCR", "lb:ver"]]);
+  const old = rankEntry(await cmd("HGET", "lb:u", email));
+  const id = old?.id;
+  await pipe([["HDEL", "lb:u", email], ["ZREM", "lb:all", email], ...Object.keys(old?.m || {}).map((m) => ["ZREM", "lb:m:" + m, email]), ...(id ? [["HDEL", "lb:id", id]] : []), ["INCR", "lb:ver"]]);
 }
 // Tras algo que cambia puntos (un cobro, una compra, «Vino»…): se recalcula al
 // socio y a quien le invitó (sus puntos por amigo dependen de esa primera cita).
@@ -511,7 +569,71 @@ async function rankMaintain(now) {
     for (const email of due.slice(0, 200)) await rankTouch(email);
     out.year = due.length;
   }
+  // Cierre de mes: congela a los ganadores del mes pasado (idempotente).
+  if (MONTHLY.enabled) {
+    const had = await winnersOf(Mo.shiftMonth(monthNow(), -1));
+    const w = await closeMonth(Mo.shiftMonth(monthNow(), -1));
+    if (w && !had) out.monthClosed = w.month;
+  }
   return out;
+}
+// ── Ranking del mes ─────────────────────────────────────────────────────────
+//  · lb:m:<AAAA-MM>   lista ordenada correo → nota (puntos del mes + desempate; ver monthly.js)
+//  · lbw:<AAAA-MM>    ganadores congelados al cerrar el mes: { month, closed, winners:[{place, id, email, name,
+//                     contact, phone, pts, prize, delivered, by?, at?}] }. Se escribe una sola vez (SET NX).
+// Los puntos del mes se recalculan de las citas y compras con fecha (clubOf → byMonth), nunca a mano.
+const monthNow = () => T.nowLocal().date.slice(0, 7);
+// Los ganadores de un mes ya cerrado (null si aún no se cerró).
+const winnersOf = async (month) => getJSON("lbw:" + month);
+// Lista del mes: [{ email, pts, e }] de mejor a peor (solo quien sale en el ranking general).
+async function monthRows(month, limit = RANK_TOP) {
+  const z = await cmd("ZREVRANGE", "lb:m:" + month, 0, limit - 1, "WITHSCORES");
+  const list = [];
+  for (let i = 0; i < z.length; i += 2) list.push([z[i], Mo.pointsOfScore(z[i + 1])]);
+  const raws = list.length ? await cmd("HMGET", "lb:u", ...list.map(([e]) => e)) : [];
+  return list.map(([email, pts], i) => ({ email, pts, e: rankEntry(raws[i]) })).filter((x) => x.e && !x.e.h);
+}
+// Congela a los ganadores de un mes ya terminado. Idempotente: si ya está cerrado no toca nada.
+// Solo cuenta quien sale en el ranking general y llega a MONTHLY.minPoints. Las citas cobradas
+// después del cierre ya no cambian al ganador.
+async function closeMonth(month) {
+  if (!MONTHLY.enabled || month >= monthNow()) return null;
+  const done = await winnersOf(month);
+  if (done) return done;
+  // Si el ranking aún no está rehecho (primera vez o puntos cambiados), se hace una tanda; si no acaba, se cierra más tarde.
+  if ((await cmd("GET", "lb:cfg")) !== rankCfg() && !(await rankRebuild(2500)).done) return null;
+  const rows = await monthRows(month, 50);
+  const winners = [];
+  for (const w of Mo.pickWinners(rows, MONTHLY.prizes, MONTHLY.minPoints)) {
+    const u = (await getJSON("user:" + w.email)) || {};
+    const guest = isGuestMail(w.email);
+    const phone = u.phone || "";
+    winners.push({ place: w.place, id: w.e.id, email: w.email, name: w.e.n, contact: guest ? phone || u.contact || "" : w.email, phone, pts: w.pts, prize: { name: w.prize.name, desc: w.prize.desc || "", valueEur: w.prize.valueEur ?? null }, delivered: false });
+  }
+  const rec = { month, closed: T.nowLocal().stamp, minPoints: MONTHLY.minPoints, winners };
+  if ((await cmd("SET", "lbw:" + month, JSON.stringify(rec), "NX")) !== "OK") return winnersOf(month);
+  await cmd("INCR", "lb:ver");
+  return rec;
+}
+// Meses sin entregar de los últimos 3 cerrados (para avisar al ganador y al equipo).
+async function closedMonths(n = 3) {
+  const cur = monthNow(),
+    out = [];
+  for (let i = 1; i <= n; i++) {
+    const m = Mo.shiftMonth(cur, -i);
+    const w = await closeMonth(m);
+    if (w) out.push(w);
+  }
+  return out;
+}
+// Datos del mes para el cliente: calendario, premios y lo que le falta a este socio.
+function monthInfo(me, rows) {
+  const N = Math.max(0, ...MONTHLY.prizes.map((x) => x.place));
+  const last = rows[N - 1];
+  let gap = 0;
+  if (!me || me.r > N) gap = Math.max(MONTHLY.minPoints, last ? last.p + 1 : 0) - (me ? me.p : 0);
+  else gap = Math.max(0, MONTHLY.minPoints - me.p);
+  return { id: monthNow(), left: Mo.daysLeft(T.nowLocal().date), minPoints: MONTHLY.minPoints, prizes: MONTHLY.prizes, announce: MONTHLY.announce, top: N, gap: Math.max(0, gap), prize: me && MONTHLY.prizes.find((x) => x.place === me.r)?.name || "" };
 }
 // Amigos: los añadidos con su código y los de las invitaciones (a quien
 // invitaste y quien te invitó), menos los que has quitado.
@@ -2149,7 +2271,7 @@ async function backup(part) {
 // Puntos del Club por una compra de ropa (la misma ficha que lee clubOf).
 async function clubPurchase(u, amount, items, by) {
   const now = T.nowLocal();
-  const p = { id: "S" + crypto.randomBytes(3).toString("hex").toUpperCase(), email: u.email, name: u.name, amount, items, points: Math.round(amount * POINTS.perEuro), date: now.date, created: now.stamp, by };
+  const p = { id: "S" + crypto.randomBytes(3).toString("hex").toUpperCase(), email: u.email, name: u.name, amount, items, points: Boost.shopPoints(amount), ...(Boost.shopPoints(amount) > Math.round(amount * POINTS.perEuro) ? { boost: POINTS.boost.shopLabel || "Ropa extra" } : {}), date: now.date, created: now.stamp, by };
   await pipe([
     ["SET", "sh:" + p.id, JSON.stringify(p)],
     ["SADD", "ush:" + u.email, p.id],
@@ -2204,12 +2326,20 @@ async function shopCtx() {
   const r = await Of.leerOferta().catch(() => ({ oferta: null }));
   return { oferta: r.oferta, now: new Date(), lectura: r };
 }
+// Contexto de precios de un socio con sesión: la promo + SU liga, calculada aquí por sus
+// puntos ganados (nunca de lo que mande el cliente). Sin sesión, solo la promo.
+async function shopCtxFor(u) {
+  const ctx = await shopCtx();
+  if (!u) return ctx;
+  const lg = leaguePerks((await clubOf(u)).earned);
+  return { ...ctx, league: { id: lg.id, name: lg.name, pct: lg.pct }, early: lg.early };
+}
 // Pedido que se hace al reservar la cita: se paga en el local, en la cita.
 async function merchForBooking(user, raw) {
   if (!Array.isArray(raw) || !raw.length) return null;
   try {
     const r = await Sup.leer({ ventas: 1 });
-    const pre = Shop.prepare(r.prendas, raw, await shopDiscount(user.email), await shopCtx());
+    const pre = Shop.prepare(r.prendas, raw, await shopDiscount(user.email), await shopCtxFor(user));
     return await Shop.create({ user, ...pre, pay: "local" });
   } catch (e) {
     return shopErr(e);
@@ -2704,6 +2834,7 @@ const routes = {
     const site = await siteInfo();
     return {
       ...c,
+      boostText: Boost.boostText(), // frases del Club generadas desde POINTS.boost
       services: activeSvcs(),
       business: { ...c.business, ...contactOut(site.contact), rating: ratingOut(site.rating) },
       site: { photos: site.photos, theme: site.theme, notice: noticeOut(site.notice), gallery: GALLERY.filter((g) => site.photos[g]) },
@@ -2818,7 +2949,7 @@ const routes = {
     const email = code && (await cmd("GET", "refcode:" + code));
     if (!email) fail(404, "Ese código no existe.");
     const u = await getJSON("user:" + email);
-    return { name: String(u?.name || "un socio").split(" ")[0], points: POINTS.perFriend };
+    return { name: String(u?.name || "un socio").split(" ")[0], points: POINTS.friendWelcome ?? POINTS.perFriend };
   },
 
   // El «próximo hueco libre» de la portada: la primera hora de cualquiera del
@@ -2877,7 +3008,16 @@ const routes = {
       days[date] = [...new Set(team.flatMap((p, i) => freeTimes(p, s, date, busies[i], now, horizon, staff)))].sort();
       if (!days[date].length && NORMS.waitlist && team.some((p) => freeTimes(p, s, date, {}, now).length)) full.push(date);
     }
-    return { days, full };
+    // Puntos extra (información pública de la config): `base` = puntos de este servicio en una hora normal,
+    // `boost[fecha][hora]` = { m: multiplicador, pts, label } solo en las horas con extra de horas flojas.
+    const boost = {};
+    for (const [date, times] of Object.entries(days))
+      for (const t of times) {
+        const i = Boost.bookingPoints(s.price || 0, s.id, date, t);
+        if (i.mult > 1) (boost[date] ||= {})[t] = { m: i.mult, pts: i.pts, label: i.tags[0] };
+      }
+    const bp = Boost.bookingPoints(s.price || 0, s.id, "", "");
+    return { days, full, boost, base: bp.pts, baseLabel: bp.tags.join(" · ") };
   },
 
   // El móvil manda una clave nueva con cada intento de reserva. Si se corta la
@@ -3133,6 +3273,53 @@ const routes = {
     const scope = q.get("scope") === "friends" ? "friends" : "global";
     const mine = rankEntry(await cmd("HGET", "lb:u", u.email));
     const out = { v: String((await cmd("GET", "lb:ver")) || 0), scope, building, hidden: !!u.rankHidden, listed: !!mine, code: u.ref || "" };
+    // Ranking del mes (period=month). Sin `period` todo sigue como siempre (puntos de siempre).
+    if (MONTHLY.enabled) {
+      // Aviso solo para el ganador, hasta que el equipo marque «Entregado».
+      if (!building) {
+        for (const w of await closedMonths()) {
+          const x = w.winners.find((y) => y.email === u.email && !y.delivered);
+          if (x) {
+            out.won = { month: w.month, place: x.place, prize: x.prize.name };
+            break;
+          }
+        }
+      }
+      if (q.get("period") === "month") {
+        const cur = monthNow();
+        let rows, me = null;
+        if (scope === "friends") {
+          const friends = await friendsOf(u);
+          const all = [u.email, ...friends];
+          const raws = await cmd("HMGET", "lb:u", ...all);
+          rows = all
+            .map((email, i) => {
+              const e = rankEntry(raws[i]);
+              const m = e?.m?.[cur];
+              return m && { k: e.id, n: e.n, p: m[0], a: e.a, t: m[1], ...(e.ph ? { ph: e.ph } : {}), ...(email === u.email ? { me: 1 } : {}) };
+            })
+            .filter(Boolean)
+            .sort((x, y) => y.p - x.p || x.t - y.t)
+            .map(({ t, ...x }, i) => ({ ...x, r: i + 1 }));
+          const mi = rows.find((x) => x.me);
+          me = mi ? { r: mi.r, p: mi.p } : null;
+        } else {
+          const list = mine?.h ? [] : await monthRows(cur);
+          rows = list.map((x, i) => ({ k: x.e.id, n: x.e.n, p: x.pts, a: x.e.a, r: i + 1, ...(x.e.ph ? { ph: x.e.ph } : {}), ...(x.email === u.email ? { me: 1 } : {}) }));
+          const myM = mine && !mine.h ? mine.m?.[cur] : null;
+          if (myM) {
+            const above = Number(await cmd("ZCOUNT", "lb:m:" + cur, "(" + Mo.score(...myM), "+inf"));
+            me = { r: above + 1, p: myM[0] };
+            if (!rows.some((x) => x.me)) rows.push({ k: mine.id, n: mine.n, p: me.p, a: mine.a, ...(mine.ph ? { ph: mine.ph } : {}), me: 1, r: me.r, out: 1 });
+          }
+          out.total = Number(await cmd("ZCARD", "lb:m:" + cur)) || 0;
+        }
+        const ahead = me && me.r > 1 ? rows.filter((x) => !x.out && x.r < me.r).pop() : null;
+        if (me) me.ahead = ahead ? { n: ahead.n, gap: ahead.p - me.p + 1 } : null;
+        const info = monthInfo(me, rows);
+        return { ...out, period: "month", month: info, rows: q.get("mini") === "1" ? [] : rows, total: out.total ?? rows.length, me };
+      }
+    }
     if (scope === "friends") {
       const friends = await friendsOf(u);
       const all = [u.email, ...friends];
@@ -3258,11 +3445,21 @@ const routes = {
     try {
       const club = await clubOf(u);
       if (club.balance < reward.cost) fail(400, `Te faltan ${reward.cost - club.balance} puntos.`);
+      if (reward.minLeague) {
+        const need = LEAGUES.find((l) => l.id === reward.minLeague);
+        if (need && leagueAt(club.earned).index < LEAGUES.indexOf(need)) fail(400, `Este premio es desde la liga ${need.name}.`);
+      }
+      // Un solo canje activo del mismo premio a la vez.
+      if (club.redemptions.some((x) => x.status === "pending" && x.reward.id === reward.id)) fail(400, "Ya tienes este premio canjeado. Úsalo primero.");
+      const mejora =
+        reward.kind === "mejora"
+          ? { kind: "mejora", discountPct: reward.discountPct, serviceId: reward.serviceId || "", serviceName: reward.serviceName || "", gift: !!reward.gift, payEur: reward.payEur, valueEur: reward.valueEur }
+          : { kind: "gratis" };
       const r = {
         id: "C" + crypto.randomBytes(3).toString("hex").toUpperCase(),
         email: u.email,
         name: u.name,
-        reward: { id: reward.id, name: reward.name, cost: reward.cost },
+        reward: { id: reward.id, name: reward.name, cost: reward.cost, ...mejora },
         status: "pending",
         created: T.nowLocal().stamp,
       };
@@ -3588,6 +3785,13 @@ const routes = {
     // Foto propia de la app (la misma mecánica que los productos del estudio): se guarda en `prodimg:sup-<id>`.
     const photo = String(body.photo || "");
     if (photo && (!PHOTO.test(photo) || photo.length > 280000)) fail(400, "Esa foto no vale. Prueba con otra.");
+    // Fecha de apertura de un drop («2026-12-12 10:00», hora local). Solo vale con «Próximamente», precio y tallas.
+    const opensAt = String(body.opensAt ?? "").replace("T", " ").trim().slice(0, 16);
+    if (opensAt) {
+      if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(opensAt) || !T.isDate(opensAt.slice(0, 10)) || !T.isTime(opensAt.slice(11))) fail(400, "Revisa la fecha de apertura del drop.");
+      if (body.estado !== "proximamente") fail(400, "La fecha de apertura solo vale con «Próximamente».");
+      if (precio === null || !tallas.length) fail(400, "Para programar un drop pon el precio y marca las tallas.");
+    }
     const descripcion = String(body.descripcion ?? prev?.descripcion ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
     const item = await Sup.guardarPrenda(
       {
@@ -3600,6 +3804,7 @@ const routes = {
         tallas,
         foto: prev?.foto || clean(body.foto, 80),
         descripcion,
+        opensAt,
         ...(photo ? { img: String(Date.now()) } : body.quitarFoto === true ? { img: "" } : {}),
         stock,
       },
@@ -3629,8 +3834,8 @@ const routes = {
     const u = await currentUser(req);
     const disc = u ? await shopDiscount(u.email) : 0;
     const r = await Sup.leer({ ventas: 1 });
-    const ctx = await shopCtx();
-    return { name: SHOP.name, prendas: Shop.orderable(r.prendas).map((p) => Shop.publicItem(p, disc, ctx)), oferta: Shop.publicOferta(ctx), discountPct: disc, online: shopOnlineMode(), perEuro: POINTS.perEuro, demo: shopOnlineMode() === "demo" };
+    const ctx = await shopCtxFor(u);
+    return { name: SHOP.name, prendas: Shop.orderable(r.prendas).map((p) => Shop.publicItem(p, disc, ctx)), oferta: Shop.publicOferta(ctx), discountPct: disc, ...(ctx.league?.pct ? { league: ctx.league } : {}), earlyHours: ctx.early || 0, online: shopOnlineMode(), perEuro: POINTS.perEuro, demo: shopOnlineMode() === "demo" };
   },
   "GET supply/:id/photo": async ({ params }) => {
     const id = String(params.id).replace(/[^a-z0-9-]/g, "");
@@ -3661,7 +3866,7 @@ const routes = {
     let o;
     try {
       const r = await Sup.leer({ ventas: 1 });
-      const pre = Shop.prepare(r.prendas, body.items, disc, await shopCtx());
+      const pre = Shop.prepare(r.prendas, body.items, disc, await shopCtxFor(u));
       o = await Shop.create({ user: u, ...pre, pay: pay === "stripe" ? "stripe" : "local", note: clean(body.note, 200) });
       if (pay === "stripe") {
         try {
@@ -3904,9 +4109,49 @@ const routes = {
     const r = await getJSON("rd:" + params.id);
     if (!r) fail(404, "No existe ese canje.");
     if (!["done", "canceled"].includes(body.status)) fail(400, "Estado incorrecto.");
-    await setJSON("rd:" + r.id, { ...r, status: body.status, closed: T.nowLocal().stamp });
+    if (r.status !== "pending") fail(400, "Ese canje ya está cerrado.");
+    const now = T.nowLocal();
+    const upd = { ...r, status: body.status, closed: now.stamp };
+    // Mejora entregada: se apunta lo que se descontó y lo que se cobró (el ticket extra).
+    const mej = r.reward?.kind === "mejora" && body.status === "done";
+    if (mej) {
+      upd.discountEur = cents(Number(r.reward.valueEur) || 0);
+      upd.chargedEur = cents(Number(r.reward.payEur) || 0);
+    }
+    await setJSON("rd:" + r.id, upd);
     await cmd("SREM", "rdpending", r.id);
+    if (mej) await cmd("SADD", "rdmonth:" + now.date.slice(0, 7), r.id);
     return { ok: true };
+  },
+
+  // Ranking del mes para el equipo: el top de ahora y los ganadores de los meses cerrados
+  // (el último siempre; los anteriores solo si queda algún premio por entregar).
+  "GET staff/ranking": async ({ req }) => {
+    await needStaff(req);
+    if (!MONTHLY.enabled) return { enabled: false };
+    const cur = monthNow();
+    const closed = await closedMonths();
+    const top = (await monthRows(cur, 10)).map((x, i) => ({ r: i + 1, n: x.e.n, p: x.pts, ok: x.pts >= MONTHLY.minPoints }));
+    const winners = closed.filter((w, i) => i === 0 || w.winners.some((x) => !x.delivered)).map(({ month, closed: at, winners: ws }) => ({ month, closed: at, winners: ws.map(({ id, ...x }) => x) }));
+    return { enabled: true, month: cur, left: Mo.daysLeft(T.nowLocal().date), minPoints: MONTHLY.minPoints, prizes: MONTHLY.prizes, top, winners };
+  },
+
+  // «Entregado»: el equipo marca que el premio del mes ya se dio. Idempotente: la segunda vez no cambia quién ni cuándo.
+  "POST staff/ranking/entregado": async ({ req, body }) => {
+    const me = await needStaff(req);
+    const month = String(body.month || "");
+    const place = Number(body.place);
+    if (!/^\d{4}-\d{2}$/.test(month) || !Number.isInteger(place)) fail(400, "Faltan el mes y el puesto.");
+    const rec = await winnersOf(month);
+    const w = rec?.winners.find((x) => x.place === place);
+    if (!w) fail(404, "No hay ganador en ese puesto.");
+    if (w.delivered) return { ok: true, already: true, by: w.by, at: w.at };
+    w.delivered = true;
+    w.by = me.id;
+    w.at = T.nowLocal().stamp;
+    await setJSON("lbw:" + month, rec);
+    await cmd("INCR", "lb:ver");
+    return { ok: true, by: w.by, at: w.at };
   },
 
   "POST staff/bookings/:id/state": async ({ req, params, body }) => {
@@ -5345,8 +5590,12 @@ async function resumenDelMes(month) {
   const orders = (await Shop.all()).filter((o) => (o.paidAt || "").startsWith(month) && o.estado !== "cancelado" && o.estado !== "pendiente");
   const shop = { count: orders.length, units: orders.reduce((a, o) => a + o.items.reduce((n, l) => n + l.cantidad, 0), 0), total: cents(orders.reduce((a, o) => a + o.total, 0)) };
 
+  // Mejoras del Club entregadas en el mes: el ticket extra es lo cobrado en la mejora (no el descuento).
+  const mej = (await bookingsByIds2("rd:", await cmd("SMEMBERS", "rdmonth:" + month))).filter((x) => x.status === "done" && x.reward?.kind === "mejora");
+  const club = { mejoras: mej.length, ticketExtra: cents(mej.reduce((a, x) => a + (Number(x.chargedEur) || 0), 0)), descuento: cents(mej.reduce((a, x) => a + (Number(x.discountEur) || 0), 0)) };
+
   const monthly = Number(RESUMEN.booksyMonthly) || 0;
-  return { month, bookings, recovered, shop, booksy: { monthly, saved: monthly, estimate: true } };
+  return { month, bookings, recovered, shop, club, booksy: { monthly, saved: monthly, estimate: true } };
 }
 
 // ── Estadísticas de clientes ───────────────────────────────────────────────
@@ -5900,6 +6149,16 @@ async function demoLoad() {
       if (inviter) ops.push(["SADD", "refs:" + inviter.email, c.email]);
       if (i % 4 === 1 && used[i + 1]) ops.push(["SADD", "fr:" + c.email, used[i + 1].email], ["SADD", "fr:" + used[i + 1].email, c.email]);
     });
+    // Unos canjes de mejora creíbles: dos ya entregados este mes y uno por entregar.
+    const mejoras = REWARDS.filter((r) => r.kind === "mejora" && !r.gift);
+    used.slice(0, 3).forEach((c, i) => {
+      const rw = mejoras[i % mejoras.length];
+      if (!rw) return;
+      const id = "CD" + (i + 1) + "MJ";
+      const done = i < 2;
+      const rec = { id, email: c.email, name: c.name, reward: { id: rw.id, name: rw.name, cost: rw.cost, kind: "mejora", discountPct: rw.discountPct, serviceId: rw.serviceId, serviceName: rw.serviceName, gift: false, payEur: rw.payEur, valueEur: rw.valueEur }, status: done ? "done" : "pending", created: now.stamp, demo: true, ...(done ? { closed: now.stamp, discountEur: rw.valueEur, chargedEur: rw.payEur } : {}) };
+      ops.push(["SET", "rd:" + id, JSON.stringify(rec)], ["SADD", "urd:" + c.email, id], ["SADD", "demo:rd", id], done ? ["SADD", "rdmonth:" + now.date.slice(0, 7), id] : ["SADD", "rdpending", id]);
+    });
     ops.push(["SET", "demo:at", now.stamp], ["DEL", "contacts:list"], ...Array.from({ length: 13 }, (_, i) => ["DEL", "progm:" + shiftMonth(now.date.slice(0, 7), -i)]));
     await flush(true);
     const tm = await teamEmails();
@@ -5914,7 +6173,7 @@ async function demoLoad() {
 async function demoClear() {
   if ((await cmd("SET", "lock:demo", "1", "NX", "EX", 300)) !== "OK") fail(409, "Ya se está haciendo.");
   try {
-    const [listed, bks, pys] = await pipe([["SMEMBERS", "demo:users"], ["SMEMBERS", "demo:bk"], ["SMEMBERS", "demo:pay"]]);
+    const [listed, bks, pys, rds] = await pipe([["SMEMBERS", "demo:users"], ["SMEMBERS", "demo:bk"], ["SMEMBERS", "demo:pay"], ["SMEMBERS", "demo:rd"]]);
     // También los correos de prueba que no llegaron a apuntarse (si la carga se cortó).
     const emails = [...new Set([...listed, ...DEMO_NAMES.map((_, i) => `cliente${i + 1}${DEMO_DOMAIN}`)])];
     // Además de lo apuntado, todo lo que se haya hecho después con esas cuentas
@@ -5939,10 +6198,17 @@ async function demoClear() {
     for (const e of emails) {
       for (const k of ["user:", "ubk:", "ush:", "urd:", "refs:", "seen:", "purgewarn:", "winback:", "nomkt:", "reviewed:", "revmail:", "backmail:", "fr:", "frx:"]) ops.push(["DEL", k + e]);
       ops.push(["SREM", "users", e], ["HDEL", "lb:u", e], ["ZREM", "lb:all", e]);
+      for (let k = 0; k <= 13; k++) ops.push(["ZREM", "lb:m:" + Mo.shiftMonth(monthNow(), -k), e]);
     }
     for (let i = 1; i <= DEMO_NAMES.length; i++) ops.push(["DEL", "refcode:DEMO" + String(i).padStart(3, "0")]);
+    // Ganadores del mes que eran cuentas de prueba.
+    for (let k = 1; k <= 13; k++) {
+      const m = Mo.shiftMonth(monthNow(), -k);
+      if ((await winnersOf(m))?.winners.some((x) => isDemoEmail(x.email))) ops.push(["DEL", "lbw:" + m]);
+    }
     const now = T.nowLocal();
-    ops.push(["DEL", "demo:users"], ["DEL", "demo:bk"], ["DEL", "demo:pay"], ["DEL", "demo:at"], ["DEL", "contacts:list"], ["INCR", "lb:ver"]);
+    for (const id of rds) ops.push(["DEL", "rd:" + id], ["SREM", "rdpending", id], ["SREM", "rdmonth:" + now.date.slice(0, 7), id]);
+    ops.push(["DEL", "demo:rd"], ["DEL", "demo:users"], ["DEL", "demo:bk"], ["DEL", "demo:pay"], ["DEL", "demo:at"], ["DEL", "contacts:list"], ["INCR", "lb:ver"]);
     ops.push(...Array.from({ length: 13 }, (_, i) => ["DEL", "progm:" + shiftMonth(now.date.slice(0, 7), -i)]));
     while (ops.length) await pipe(ops.splice(0, 400));
     return { ok: true, users: listed.length, bookings: books.length, pays: pays.length };

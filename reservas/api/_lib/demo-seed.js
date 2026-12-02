@@ -230,6 +230,18 @@ async function seed() {
     await flush();
   }
 
+  // ── Cliente demo de liga alta (Estrella): compras de ropa que le dan puntos (4.200) ──
+  // Sirve para ver el descuento de liga y el acceso anticipado. Entra con vip@demo.nova.test.
+  const vip = { email: "vip" + DEMO_DOMAIN, name: "Marta Estrella", phone: "+34 600 000 099", no: 299, created: T.addDays(today, -300) + " 10:00", verified: T.addDays(today, -290) + " 10:00", ref: "MARTAD9", demo: true };
+  const vp = { id: "SDEMOV1", email: vip.email, name: vip.name, amount: 2100, items: 40, points: 4200, date: T.addDays(today, -40), created: T.addDays(today, -40) + " 12:00", by: "demo" };
+  ops.push(["SET", "user:" + vip.email, JSON.stringify(vip)], ["SADD", "users", vip.email], ["SET", "refcode:" + vip.ref, vip.email], ["SET", "sh:" + vp.id, JSON.stringify(vp)], ["SADD", "ush:" + vip.email, vp.id]);
+  // Un drop de ejemplo: abre en 30 h (la liga Estrella lo compra desde hace 24 h antes: a las 6 h). Solo si no existe ya.
+  const r0 = await Sup.leer({ ventas: 1 });
+  if (!r0.prendas.some((p) => p.id === "sudadera-demo")) {
+    const open = T.stampOfMs(Date.now() + 30 * 3600000);
+    await Sup.guardarPrenda({ id: "sudadera-demo", nombre: "Sudadera", variante: "Negra (drop)", color: "negro", precio: 69, estado: "proximamente", tallas: ["M", "L", "XL"], foto: "sud-delante.jpg", descripcion: "Primer drop de invierno.", opensAt: open, stock: { M: 10, L: 10, XL: 10 } }, r0.prendas);
+  }
+
   // ── Socios NOVA+ (suscripción simulada, como la de la demo de Stripe) ──
   const plan = M.planSnapshot(MEMBERSHIP.plans[0]);
   for (const [k, i] of MEMBERS.entries()) {

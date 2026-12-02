@@ -162,7 +162,30 @@ export const RESUMEN = {
 // sienten como un avance; «1 punto» no.
 // La LIGA sale de los puntos ganados en total (canjear no te baja de liga);
 // los premios se pagan con el SALDO (ganados − canjeados).
-export const POINTS = { perEuro: 10, perFriend: 300, welcome: 100 };
+export const POINTS = {
+  perEuro: 10,
+  // Referidos: cuando el amigo completa su PRIMERA cita (marcada «Vino» o cobrada; nunca por registro,
+  // cancelada o no presentado), el que invitó gana `perFriend` y el amigo `friendWelcome`. Un premio por amigo.
+  perFriend: 300,
+  friendWelcome: 300,
+  welcome: 100,
+  // Puntos extra. Se calculan al leer la cita (fecha y hora de inicio, zona BUSINESS.tz) y el servicio.
+  boost: {
+    // Las citas ANTERIORES a esta fecha (AAAA-MM-DD) no llevan extra: no se regalan puntos con retroactividad.
+    since: "2026-12-02",
+    // Horas flojas: `days` 0=domingo … 6=sábado; `from` incluida y `to` excluida (HH:MM); `mult` multiplica
+    // los puntos. Si varias reglas coinciden, manda la mayor. Vacía la lista ([]) para apagarlo.
+    offpeak: [{ days: [2, 3, 4], from: "00:00", to: "13:00", mult: 2, label: "×2 horas flojas" }],
+    // Servicios premium por id: `mult` multiplica y `extra` suma puntos fijos (se pueden combinar).
+    premiumServices: {
+      privado: { mult: 1.5, extra: 0, label: "Premium" },
+      "corte-barba": { mult: 1, extra: 20, label: "Premium" },
+    },
+    // Compras de ropa de NOVA Supply: 1.25 = +25 % de puntos. 1 = sin extra.
+    shopMult: 1.25,
+    shopLabel: "Ropa +25 %",
+  },
+};
 
 // La tienda de ropa de la casa. Lo que se compra allí también suma puntos.
 export const SHOP = {
@@ -175,14 +198,28 @@ export const SHOP = {
 // sube de Chispa a Supernova. Cada liga (menos la última) tiene III, II y I.
 // `min` en puntos ganados (un corte ≈ 150-190). PENDIENTE de cerrar con NOVA:
 // qué regala cada liga y los descuentos en NOVA Supply.
-export const LEAGUES = [
-  { id: "chispa", name: "Chispa", min: 0, c1: "#ffdcae", c2: "#b8692a", motto: "Aquí empieza todo.", perks: ["Puntos en cada corte y en cada prenda", "Tu código para invitar amigos"] },
-  { id: "cometa", name: "Cometa", min: 600, c1: "#dff3ff", c2: "#4c86b8", motto: "Ya se te ve pasar.", perks: ["Bebida premium en cada visita"] },
-  { id: "orbita", name: "Órbita", min: 1500, c1: "#e4dcff", c2: "#5e4cb8", motto: "Giras alrededor del estudio.", perks: ["5 % en NOVA Supply", "Te avisamos antes de cada drop"] },
-  { id: "estrella", name: "Estrella", min: 3500, c1: "#ffeaa6", c2: "#b5841c", motto: "Brillas con luz propia.", perks: ["10 % en NOVA Supply", "Compras los drops 24 h antes"] },
-  { id: "nova", name: "Nova", min: 6500, c1: "#ffd3e0", c2: "#c03d68", motto: "Ya eres de la casa.", perks: ["15 % en NOVA Supply", "Prioridad en huecos fuera de horario"] },
-  { id: "supernova", name: "Supernova", min: 10000, c1: "#ffe1ec", c2: "#3a1526", motto: "Lo más alto. Muy pocos llegan.", perks: ["Camiseta Supernova: no se vende, solo se gana", "20 % en NOVA Supply", "Un corte privado al año"] },
+// Cada liga lleva ventajas ESTRUCTURADAS (se aplican en el servidor) y texto libre extra:
+//   shopDiscountPct  % de descuento en las prendas de NOVA Supply (0 = ninguno).
+//                    No se suma a la promo ni al descuento NOVA+: se aplica el mejor.
+//   dropEarlyHours   horas antes de la apertura pública en que esta liga ya puede
+//                    comprar un drop (una prenda «próximamente» con fecha `opensAt`).
+//   extra            ventajas de texto libre (no se aplican solas; las cumple el estudio).
+// El texto `perks` que ve el cliente se genera de estos campos: no miente si se cambian.
+const LEAGUES_RAW = [
+  { id: "chispa", name: "Chispa", min: 0, c1: "#ffdcae", c2: "#b8692a", motto: "Aquí empieza todo.", shopDiscountPct: 0, dropEarlyHours: 0, extra: ["Puntos en cada corte y en cada prenda", "Tu código para invitar amigos"] },
+  { id: "cometa", name: "Cometa", min: 600, c1: "#dff3ff", c2: "#4c86b8", motto: "Ya se te ve pasar.", shopDiscountPct: 0, dropEarlyHours: 0, extra: ["Bebida premium en cada visita"] },
+  { id: "orbita", name: "Órbita", min: 1500, c1: "#e4dcff", c2: "#5e4cb8", motto: "Giras alrededor del estudio.", shopDiscountPct: 5, dropEarlyHours: 0, extra: ["Te avisamos antes de cada drop"] },
+  { id: "estrella", name: "Estrella", min: 3500, c1: "#ffeaa6", c2: "#b5841c", motto: "Brillas con luz propia.", shopDiscountPct: 10, dropEarlyHours: 24, extra: [] },
+  { id: "nova", name: "Nova", min: 6500, c1: "#ffd3e0", c2: "#c03d68", motto: "Ya eres de la casa.", shopDiscountPct: 15, dropEarlyHours: 48, extra: ["Prioridad en huecos fuera de horario"] },
+  { id: "supernova", name: "Supernova", min: 10000, c1: "#ffe1ec", c2: "#3a1526", motto: "Lo más alto. Muy pocos llegan.", shopDiscountPct: 20, dropEarlyHours: 72, extra: ["Camiseta Supernova: no se vende, solo se gana", "Un corte privado al año"] },
 ];
+// Frase de cada ventaja estructurada (la misma que usa el servidor para `perks`).
+export const leaguePerkTexts = (lg) => [
+  ...(lg.shopDiscountPct > 0 ? [`${lg.shopDiscountPct} % en NOVA Supply`] : []),
+  ...(lg.dropEarlyHours > 0 ? [`Compras los drops ${lg.dropEarlyHours} h antes`] : []),
+  ...(lg.extra || []),
+];
+export const LEAGUES = LEAGUES_RAW.map((lg) => ({ ...lg, perks: leaguePerkTexts(lg) }));
 
 // Medallas. `metric` es lo que se cuenta y `goal` cuánto hace falta.
 // `bonus` son los puntos extra que da al conseguirla. La de la reseña va a 0
@@ -217,6 +254,26 @@ export const MEDALS = [
   { id: "review", group: "especiales", code: "ESP-RS", icon: "star", name: "Tu opinión cuenta", metric: "review", goal: 1, bonus: 0, desc: "Por dejarnos tu reseña en Google" },
   { id: "year", group: "especiales", code: "ESP-1A", icon: "cake", name: "Aniversario", metric: "year", goal: 1, bonus: 300, desc: "Un año en el Club" },
 ];
+// Ranking del MES con premio. Se reinicia solo el día 1 de cada mes (zona BUSINESS.tz) y NO toca los
+// puntos totales ni la liga: los puntos del mes salen de las citas cobradas, la ropa y los amigos de ese mes
+// (con sus extras; no cuentan la bienvenida ni los bonus de medallas, que no tienen fecha de actividad).
+//   enabled    false = se apaga todo (el ranking de siempre sigue igual).
+//   prizes     premios del top: place 1..3 (puedes dejar solo 1 o 2). name, desc y valueEur (lo que vale, en €).
+//   minPoints  mínimo de puntos en el mes para optar al premio (si nadie llega, no hay ganadores).
+//   announce   frase que se enseña junto a los premios.
+// Empates: gana quien alcanzó esos puntos antes (su último movimiento del mes es más temprano).
+// Al acabar el mes se congelan los ganadores; el equipo marca «Entregado» en su panel.
+export const MONTHLY = {
+  enabled: true,
+  prizes: [
+    { place: 1, name: "Camiseta NOVA", desc: "La que elijas de la colección en tienda", valueEur: 30 },
+    { place: 2, name: "Producto de peinado", desc: "Cera o polvo, a elegir", valueEur: 15 },
+    { place: 3, name: "Barba gratis con tu corte", desc: "En tu próxima cita", valueEur: 12 },
+  ],
+  minPoints: 150,
+  announce: "El top 3 del mes se lleva premio. Se reinicia el día 1.",
+};
+
 export const MEDAL_GROUPS = [
   { id: "silla", name: "En la silla" },
   { id: "constancia", name: "Constancia" },
@@ -226,7 +283,20 @@ export const MEDAL_GROUPS = [
 ];
 
 // Premios que se canjean con puntos (≈ 7 % de vuelta). PENDIENTE de cerrar con NOVA.
-export const REWARDS = [
+// Cada premio lleva:
+//   kind        "gratis" (por defecto: el equipo lo entrega y ya) o "mejora" (un extra que se
+//               añade a una cita y que el cliente paga a medias, o una muestra).
+//   cost        puntos que cuesta. icon: un icono que ya existe en la app.
+//   desc        texto corto. requires: condición opcional («Con tu próxima cita»).
+//   minLeague   id de la liga mínima para canjearlo (opcional; mira LEAGUES).
+// Solo en las mejoras:
+//   halfOf      id del servicio o extra al que se aplica el descuento (se busca en SERVICES,
+//               EXTRAS y MEJORA_SERVICIOS; el precio sale de ahí). discountPct: % de descuento (50 = mitad).
+//   gift        true = muestra sin descuento: el equipo solo la entrega. valueEur: lo que vale.
+// El servidor calcula lo demás (precio que paga el cliente, ahorro en €) a partir de esto.
+// Servicios sueltos que solo existen como mejora del Club (no se reservan en la app).
+export const MEJORA_SERVICIOS = [{ id: "tratamiento", name: "Tratamiento facial/capilar", price: 12 }];
+const REWARDS_RAW = [
   { id: "bebida", name: "Bebida premium", cost: 300, desc: "Refresco, energética o café especial", icon: "cup" },
   { id: "barba", name: "Barba gratis con tu corte", cost: 600, desc: "Te cobramos solo el corte", icon: "beard" },
   { id: "lavado", name: "Lavado y peinado", cost: 600, desc: "Con tu próximo corte", icon: "drop" },
@@ -235,7 +305,28 @@ export const REWARDS = [
   { id: "supply-20", name: "20 € en NOVA Supply", cost: 2500, desc: "Para cualquier prenda de la tienda", icon: "bag" },
   { id: "privado", name: "Corte privado gratis", cost: 4500, desc: "Una hora con Airam", icon: "gem" },
   { id: "camiseta", name: "Camiseta NOVA Supply", cost: 5500, desc: "La que elijas de la colección en tienda", icon: "shirt" },
+  // Mejoras: suben el ticket de una cita (el cliente paga la otra mitad).
+  { id: "mejora-barba", kind: "mejora", name: "Arreglo de barba a mitad de precio", cost: 400, desc: "Sube de nivel tu corte", icon: "beard", halfOf: "barba", discountPct: 50, requires: "Con tu próxima cita" },
+  { id: "mejora-tratamiento", kind: "mejora", name: "Tratamiento facial/capilar al 50 %", cost: 900, desc: "Cuidado extra con tu corte", icon: "drop", halfOf: "tratamiento", discountPct: 50, requires: "Con tu próxima cita", minLeague: "cometa" },
+  { id: "mejora-muestra", kind: "mejora", name: "Muestra de producto", cost: 250, desc: "Pruébalo antes de comprarlo", icon: "jar", gift: true, valueEur: 5, requires: "Con tu próxima cita" },
 ];
+// Precio de lista de un servicio o extra para las mejoras (null si no existe).
+const mejoraPrecio = (id) => {
+  const x = [...SERVICES, ...EXTRAS, ...MEJORA_SERVICIOS].find((s) => s.id === id && !s.consult);
+  return x && Number(x.price) > 0 ? { price: Number(x.price), name: x.name } : null;
+};
+const eur2 = (n) => Math.round(n * 100) / 100;
+// Completa cada premio: kind por defecto y, en las mejoras, lo que paga el cliente y lo que ahorra.
+// Una mejora con un servicio que ya no existe se queda fuera del catálogo.
+export const REWARDS = REWARDS_RAW.flatMap((r) => {
+  if (r.kind !== "mejora") return [{ ...r, kind: "gratis" }];
+  if (r.gift) return [{ ...r, discountPct: 0, valueEur: eur2(Number(r.valueEur) || 0), payEur: 0 }];
+  const svc = mejoraPrecio(r.halfOf);
+  const pct = Math.min(100, Math.max(0, Number(r.discountPct) || 0));
+  if (!svc || !pct) return [];
+  const valueEur = eur2((svc.price * pct) / 100);
+  return [{ ...r, serviceId: r.halfOf, serviceName: svc.name, discountPct: pct, valueEur, payEur: eur2(svc.price - valueEur) }];
+});
 
 // ── Socio NOVA+ (membresía mensual de pago) ───────────────────────────────
 // Es una capa NUEVA y distinta del Club de puntos (que es gratis): el cliente
@@ -304,6 +395,7 @@ export function publicCatalog() {
     shop: SHOP,
     leagues: LEAGUES,
     medals: MEDALS,
+    monthly: MONTHLY.enabled ? MONTHLY : null,
     medalGroups: MEDAL_GROUPS,
     rewards: REWARDS,
     extras: EXTRAS,
