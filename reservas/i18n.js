@@ -604,6 +604,9 @@ const PATTERNS = [
   [/^Te faltan (\d+) puntos\.$/, (m) => `You need ${m[1]} more points.`],
   [/^NOVA Supply · (\d+) prendas?$/, (m) => `NOVA Supply · ${m[1]} ${m[1] === "1" ? "item" : "items"}`],
   [/^Amigo: (.+)$/, (m) => `Friend: ${m[1]}`],
+  [/^Regalo de (.+)$/, (m) => `Gift from ${m[1]}`],
+  [/^×(\d+(?:\.\d+)?) horas flojas$/, (m) => `×${m[1]} quiet hours`],
+  [/^(.+) · Premium$/, (m) => `${tx(m[1])} · Premium`],
   [/^Canje: (.+)$/, (m) => `Redeemed: ${tx(m[1])}`],
 ];
 

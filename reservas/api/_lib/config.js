@@ -162,7 +162,30 @@ export const RESUMEN = {
 // sienten como un avance; «1 punto» no.
 // La LIGA sale de los puntos ganados en total (canjear no te baja de liga);
 // los premios se pagan con el SALDO (ganados − canjeados).
-export const POINTS = { perEuro: 10, perFriend: 300, welcome: 100 };
+export const POINTS = {
+  perEuro: 10,
+  // Referidos: cuando el amigo completa su PRIMERA cita (marcada «Vino» o cobrada; nunca por registro,
+  // cancelada o no presentado), el que invitó gana `perFriend` y el amigo `friendWelcome`. Un premio por amigo.
+  perFriend: 300,
+  friendWelcome: 300,
+  welcome: 100,
+  // Puntos extra. Se calculan al leer la cita (fecha y hora de inicio, zona BUSINESS.tz) y el servicio.
+  boost: {
+    // Las citas ANTERIORES a esta fecha (AAAA-MM-DD) no llevan extra: no se regalan puntos con retroactividad.
+    since: "2026-12-02",
+    // Horas flojas: `days` 0=domingo … 6=sábado; `from` incluida y `to` excluida (HH:MM); `mult` multiplica
+    // los puntos. Si varias reglas coinciden, manda la mayor. Vacía la lista ([]) para apagarlo.
+    offpeak: [{ days: [2, 3, 4], from: "00:00", to: "13:00", mult: 2, label: "×2 horas flojas" }],
+    // Servicios premium por id: `mult` multiplica y `extra` suma puntos fijos (se pueden combinar).
+    premiumServices: {
+      privado: { mult: 1.5, extra: 0, label: "Premium" },
+      "corte-barba": { mult: 1, extra: 20, label: "Premium" },
+    },
+    // Compras de ropa de NOVA Supply: 1.25 = +25 % de puntos. 1 = sin extra.
+    shopMult: 1.25,
+    shopLabel: "Ropa +25 %",
+  },
+};
 
 // La tienda de ropa de la casa. Lo que se compra allí también suma puntos.
 export const SHOP = {

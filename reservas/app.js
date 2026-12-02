@@ -265,7 +265,8 @@ function getAvail(service, provider, month) {
     hit = availCache.get(k);
   if (!hit || Date.now() - hit.at > 60000) {
     const p = api(`avail?service=${encodeURIComponent(service)}&provider=${encodeURIComponent(provider)}&month=${month}${staff ? "&staff=1" : ""}`).then((r) =>
-      Object.defineProperty(r.days, "full", { value: new Set(r.full || []), enumerable: false }),
+      // `boost` y `base`: puntos extra por hora (×2 en horas flojas) y puntos de una hora normal.
+      Object.defineProperties(r.days, { full: { value: new Set(r.full || []) }, boost: { value: r.boost || {} }, base: { value: r.base || 0 }, baseLabel: { value: r.baseLabel || "" } }),
     );
     p.catch(() => availCache.delete(k));
     availCache.set(k, { p, at: Date.now() });
@@ -1395,7 +1396,7 @@ const pages = {
     if (!draft.start || !draft.date) return go("home");
     const s = svcById(draft.service),
       p = provById(draft.provider);
-    const summary = `<div class="pick-summary">${face(p)}<div><strong>${esc(tx(s.name))} · ${euro(s.price)}</strong><span>${esc(p.name)} · ${esc(longDay(draft.date))} · ${esc(draft.start)}</span></div></div>` + memberHint(s, draft.date);
+    const summary = `<div class="pick-summary">${face(p)}<div><strong>${esc(tx(s.name))} · ${euro(s.price)}</strong><span>${esc(p.name)} · ${esc(longDay(draft.date))} · ${esc(draft.start)}</span></div></div>` + ptsHint() + memberHint(s, draft.date);
     // Sin cuenta: nombre y móvil, nada más (ver guestDetails).
     if (!user) return guestDetails(s, p, summary);
     // Con cuenta pero sin nombre: se pide aquí mismo y se vuelve para confirmar con un toque.
@@ -1901,10 +1902,11 @@ const pages = {
         `<p class="section-label">Premios del Club</p><div class="rw-list">${catalog.rewards.map((r) => rewardRow(r, m.balance)).join("")}</div>` +
         supplyBlock(L) +
         `<p class="section-label">Las ligas</p>${leagueList(L.index, m.earned)}` +
+        (boostLines() ? `<p class="section-label">${L("Puntos extra", "Bonus points")}</p><div class="card boost-card">${boostLines()}</div>` : "") +
         (m.moves.length
           ? `<p class="section-label">Movimientos</p><div class="card mv-list">${m.moves
               .slice(0, 12)
-              .map((x) => `<div class="mv"><span>${esc(tx(x.text))}${x.when ? `<small>${esc(shortDay(x.when.slice(0, 10)))}</small>` : ""}</span><b class="${x.pts > 0 ? "plus" : "minus"}">${x.pts > 0 ? "+" : ""}${nf(x.pts)}</b></div>`)
+              .map((x) => `<div class="mv"><span>${esc(tx(x.text))}${x.when ? `<small>${esc(shortDay(x.when.slice(0, 10)))}${x.why ? ` · ${esc(tx(x.why))}` : ""}</small>` : ""}</span><b class="${x.pts > 0 ? "plus" : "minus"}">${x.pts > 0 ? "+" : ""}${nf(x.pts)}</b></div>`)
               .join("")}</div>`
           : "") +
         `<a class="btn wide secondary" style="margin-top:18px" href="#profile">Ver mi perfil y medallas</a>`,
@@ -2054,7 +2056,10 @@ async function calendar({ backTo, backLabel }) {
     times = avail[selectedDate] || [],
     morning = times.filter((t) => t < "14:00"),
     afternoon = times.filter((t) => t >= "14:00"),
-    pill = (t) => `<button type="button" class="time-pill" data-time="${t}">${t}</button>`,
+    pill = (t) => {
+      const bo = avail.boost?.[selectedDate]?.[t];
+      return `<button type="button" class="time-pill${bo ? " boosted" : ""}" data-time="${t}"${bo ? ` data-pts="${bo.pts}" data-m="${bo.m}"` : ""}>${t}${bo ? `<small class="pill-boost">×${bo.m} ${L("puntos", "points")}</small>` : ""}</button>`;
+    },
     monthName = cap(new Date(cy, cm - 1, 1).toLocaleDateString(LOC(), { month: "long" })) + " " + cy;
   // Punto de disponibilidad: verde = mucha, naranja = media, rojo = pocas.
   // Se compara con el día más libre del mes (un día sin reservas).
@@ -2144,6 +2149,8 @@ async function calendar({ backTo, backLabel }) {
     b.setAttribute("aria-pressed", "true");
     draft.date = selectedDate;
     draft.start = b.dataset.time;
+    // Puntos que ganará con esta hora (los guarda el resumen de la reserva).
+    draft.pts = { n: Number(b.dataset.pts) || avail.base || 0, m: Number(b.dataset.m) || 1 };
     saveDraft();
     $("#continue-when").textContent = `${shortDay(selectedDate)} · ${b.dataset.time}`;
     $("#continue-btn").disabled = false;
@@ -2445,14 +2452,24 @@ function supplyBlock(L) {
     </div>
   </section>`;
 }
+// «Ganarás N puntos (×2)» en el resumen de la reserva (vale también sin cuenta: es info pública).
+function ptsHint() {
+  const x = draft.pts;
+  if (!x?.n) return "";
+  return `<p class="pts-hint">${L(`Ganarás <b>${x.n} puntos</b>${x.m > 1 ? ` (×${x.m})` : ""}`, `You'll earn <b>${x.n} points</b>${x.m > 1 ? ` (×${x.m})` : ""}`)}</p>`;
+}
+// Frases del Club sobre puntos extra, generadas por el servidor desde la config.
+const boostLines = () => (catalog.boostText || []).map((t) => `<p class="boost-line">${esc(t)}</p>`).join("");
 function inviteBlock(m) {
   return `<section class="invite" id="amigos">
     <span class="club-tag">INVITA Y SUMA</span>
     <h2>${L(`+${catalog.points.perFriend} puntos por cada amigo`, `+${catalog.points.perFriend} points for every friend`)}</h2>
     <p>${L(
-      "Pásale tu código para que lo ponga al crear su cuenta. Los puntos son tuyos en cuanto venga a su primera cita, y os veréis en el ranking de amigos.",
-      "Give them your code to enter when they sign up. The points are yours as soon as they come to their first appointment, and you'll see each other in the friends ranking.",
+      `Tú y tu amigo ganáis ${catalog.points.perFriend === catalog.points.friendWelcome ? catalog.points.perFriend : `${catalog.points.perFriend} y ${catalog.points.friendWelcome}`} puntos cuando él haga su primera cita. Pásale tu código para que lo ponga al crear su cuenta.`,
+      `You and your friend earn ${catalog.points.perFriend === catalog.points.friendWelcome ? catalog.points.perFriend : `${catalog.points.perFriend} and ${catalog.points.friendWelcome}`} points when they complete their first appointment. Give them your code to enter when they sign up.`,
     )}</p>
+    ${m.welcome ? `<p class="inv-gift">${m.welcome.counted ? L(`Tu amigo ${esc(m.welcome.name)} te regaló ${m.welcome.pts} puntos con tu primera cita.`, `Your friend ${esc(m.welcome.name)} gave you ${m.welcome.pts} points with your first appointment.`) : L(`Tu amigo ${esc(m.welcome.name)} te regala ${m.welcome.pts} puntos con tu primera cita.`, `Your friend ${esc(m.welcome.name)} gives you ${m.welcome.pts} points with your first appointment.`)}</p>` : ""}
+    ${m.friends.length ? `<p class="inv-count">${L(`${m.friends.filter((f) => f.counted).length} completados · ${m.friends.filter((f) => !f.counted).length} pendientes`, `${m.friends.filter((f) => f.counted).length} completed · ${m.friends.filter((f) => !f.counted).length} pending`)}</p>` : ""}
     <div class="inv-code"><strong id="my-code">${esc(user.ref || "—")}</strong><button type="button" id="copy-code" aria-label="Copiar código">${svg(ICONS.copy)}</button></div>
     <button type="button" class="btn wide club-btn" id="share-code">${svg(ICONS.share)} Compartir mi código</button>
     ${

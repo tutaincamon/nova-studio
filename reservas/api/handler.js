@@ -15,6 +15,7 @@ import * as M from "./_lib/membership.js";
 import { ensureDemoSeed } from "./_lib/demo-seed.js";
 import { serveMcp } from "./_lib/mcp.js";
 import * as R from "./_lib/reengage.js";
+import * as Boost from "./_lib/boost.js";
 
 const ON_VERCEL = !!process.env.VERCEL;
 // Para entrar hace falta el código de 6 cifras del correo. En Vercel no hay
@@ -240,6 +241,27 @@ async function enterAccount(email, { verified = false } = {}) {
   await rankTouch(email);
   return { u, fresh };
 }
+// Correo sin mayúsculas ni «+etiqueta» (a+1@x.com = a@x.com), para comparar a quien se invita a sí mismo.
+const mailKey = (e) => String(e || "").toLowerCase().trim().replace(/\+[^@]*@/, "@");
+// Anti-autoinvitación: se rechaza el código si quien invita y el invitado comparten correo o móvil
+// (en dígitos: el de la cuenta, el índice `phone:` y las fichas de reserva rápida), o si ese móvil ya
+// reservó antes (ficha guest con citas: no es un cliente nuevo). Un guest que luego crea cuenta con el
+// mismo móvil NO se enlaza solo: su ficha g.<móvil>@guest.nova.local sigue aparte (sus puntos de antes no pasan).
+async function noSelfInvite(u, referrerEmail, phone) {
+  const bad = () => fail(400, "Ese código no vale para ti: es tuyo o de alguien que comparte tu móvil o correo.");
+  const ref = await getJSON("user:" + referrerEmail);
+  const mails = [u.email, u.contact].filter(Boolean).map(mailKey);
+  if ([referrerEmail, ref?.contact].filter(Boolean).some((e) => mails.includes(mailKey(e)))) bad();
+  const mine = new Set([phoneDigits(phone || u.phone)].filter((d) => d.length >= 9));
+  if (!mine.size) return;
+  const theirs = new Set([phoneDigits(ref?.phone)]);
+  for (const d of mine) {
+    const owner = await cmd("GET", "phone:" + d);
+    if (owner === referrerEmail) bad();
+    if (owner && owner !== u.email && isGuestMail(owner) && (await cmd("SMEMBERS", "ubk:" + owner)).length) fail(400, "Ese móvil ya tiene citas: el código es solo para clientes nuevos.");
+  }
+  if ([...mine].some((d) => theirs.has(d))) bad();
+}
 // Nombre (el del ranking), teléfono opcional y código del amigo que te invitó.
 async function saveName(u, body) {
   const name = clean(body.name, 60);
@@ -251,8 +273,10 @@ async function saveName(u, body) {
   if (code && !u.referredBy) {
     const referrer = await cmd("GET", "refcode:" + code);
     if (!referrer) fail(400, "Ese código de amigo no existe. Revísalo o bórralo.");
+    if (referrer === u.email) fail(400, "No puedes usar tu propio código.");
+    await noSelfInvite(u, referrer, phone);
     // Solo cuenta como invitación en una cuenta recién hecha (sin citas aún).
-    if (referrer !== u.email && !(await cmd("SMEMBERS", "ubk:" + u.email)).length) by = referrer;
+    if (!(await cmd("SMEMBERS", "ubk:" + u.email)).length) by = referrer;
   }
   const first = !u.name;
   u = { ...u, name, phone, ...(by ? { referredBy: by } : {}) };
@@ -301,6 +325,9 @@ function longestMonthRun(months) {
   return best;
 }
 
+// Cita completada para los referidos: confirmada y marcada «Vino» o cobrada. Nunca «No vino» ni cancelada.
+const isCompleted = (b) => b.kind === "booking" && b.status === "confirmed" && b.attendance !== "absent" && (b.attendance === "done" || !!b.pay);
+
 async function clubOf(u) {
   const now = T.nowLocal();
   const mine = await bookingsByIds(await cmd("SMEMBERS", "ubk:" + u.email));
@@ -319,13 +346,20 @@ async function clubOf(u) {
     for (let i = 0; i < friendEmails.length; i++) {
       const theirs = await bookingsByIds(lists[i] || []);
       const firstCut = theirs
-        .filter((b) => b.kind === "booking" && b.status === "confirmed" && b.attendance === "done")
+        .filter(isCompleted)
         .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start))[0];
       const fu = users[i] ? JSON.parse(users[i]) : {};
       friends.push({ name: String(fu.name || "Amigo").split(" ")[0], date: firstCut?.date || "", counted: !!firstCut });
     }
   }
   const counted = friends.filter((f) => f.counted);
+  // Si te invitó un amigo: su regalo llega con tu primera cita completada (un solo regalo, siempre derivado de las citas).
+  let welcome = null;
+  if (u.referredBy && POINTS.friendWelcome > 0) {
+    const first = mine.filter(isCompleted).sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start))[0];
+    const inv = await getJSON("user:" + u.referredBy);
+    welcome = { name: String(inv?.name || "Un amigo").split(" ")[0], pts: POINTS.friendWelcome, date: first?.date || "", counted: !!first };
+  }
 
   // Compras en NOVA Supply que el equipo ha apuntado a su cuenta.
   const purchases = (await bookingsByIds2("sh:", await cmd("SMEMBERS", "ush:" + u.email))).sort((a, b) => b.created.localeCompare(a.created));
@@ -357,9 +391,13 @@ async function clubOf(u) {
 
   // Movimientos de puntos, del más reciente al más antiguo.
   const moves = [
-    ...done.map((b) => ({ when: b.date + " " + b.start, text: b.service.name, pts: pointsOf(b) })),
-    ...purchases.map((p) => ({ when: p.created, text: `NOVA Supply · ${p.items} ${p.items === 1 ? "prenda" : "prendas"}`, pts: p.points })),
+    ...done.map((b) => {
+      const i = pointsInfo(b);
+      return { when: b.date + " " + b.start, text: b.service.name, pts: i.pts, ...(i.tags.length ? { why: i.tags.join(" · ") } : {}) };
+    }),
+    ...purchases.map((p) => ({ when: p.created, text: `NOVA Supply · ${p.items} ${p.items === 1 ? "prenda" : "prendas"}`, pts: p.points, ...(p.boost ? { why: p.boost } : {}) })),
     ...counted.map((f) => ({ when: f.date + " 23:59", text: `Amigo: ${f.name}`, pts: POINTS.perFriend })),
+    ...(welcome?.counted ? [{ when: welcome.date + " 23:59", text: `Regalo de ${welcome.name}`, pts: welcome.pts }] : []),
     ...redemptions.filter((r) => r.status !== "canceled").map((r) => ({ when: r.created, text: `Canje: ${r.reward.name}`, pts: -r.reward.cost })),
     { when: String(u.created || ""), text: "Bienvenida al Club", pts: POINTS.welcome },
   ].sort((a, b) => b.when.localeCompare(a.when));
@@ -371,16 +409,19 @@ async function clubOf(u) {
     done.reduce((a, b) => a + pointsOf(b), 0) +
     purchases.reduce((a, p) => a + p.points, 0) +
     counted.length * POINTS.perFriend +
+    (welcome?.counted ? welcome.pts : 0) +
     medalBonus;
   const spent = redemptions.filter((r) => r.status !== "canceled").reduce((a, r) => a + r.reward.cost, 0);
-  return { metrics, medals, friends, earned, spent, balance: earned - spent, redemptions, moves: moves.slice(0, 40) };
+  return { metrics, medals, friends, welcome, earned, spent, balance: earned - spent, redemptions, moves: moves.slice(0, 40) };
 }
 // Puntos de una cita cobrada: lo que se pagó en caja × puntos por euro.
-function pointsOf(b) {
+// Lleva el extra de horas flojas y de servicio premium según la fecha/hora de la cita (POINTS.boost).
+function pointsInfo(b) {
   // Una cita incluida en la membresía se cobra a 0 €, pero el socio sigue sumando puntos por el valor del servicio.
   const price = b.membership?.included ? (b.service.price ?? 15) : (b.pay?.amount ?? b.service.price ?? SVCS.find((s) => s.id === b.service.id)?.price ?? 15);
-  return Math.round(price * POINTS.perEuro);
+  return Boost.bookingPoints(price, b.service.id, b.date, b.start);
 }
+const pointsOf = (b) => pointsInfo(b).pts;
 async function bookingsByIds2(prefix, ids) {
   if (!ids.length) return [];
   const raw = await cmd("MGET", ...ids.map((id) => prefix + id));
@@ -398,7 +439,7 @@ async function bookingsByIds2(prefix, ids) {
 // y no es del equipo. Las cuentas que crea el equipo al apuntar una cita no
 // salen hasta que su dueño entra. Sale el nombre o apodo que eligió el socio.
 const RANK_TOP = 50;
-const RANK_V = 4; // subir si cambia cómo se calcula: el ranking se rehace solo
+const RANK_V = 5; // subir si cambia cómo se calcula: el ranking se rehace solo
 const rankCfg = () => sha(JSON.stringify([RANK_V, POINTS, MEDALS.map((m) => [m.id, m.metric, m.goal, m.bonus])])).slice(0, 12);
 // Tal cual lo escribió el socio (su nombre o un apodo), hasta 20 letras.
 // Si pasa de 20, se corta en la última palabra entera.
@@ -2148,7 +2189,7 @@ async function backup(part) {
 // Puntos del Club por una compra de ropa (la misma ficha que lee clubOf).
 async function clubPurchase(u, amount, items, by) {
   const now = T.nowLocal();
-  const p = { id: "S" + crypto.randomBytes(3).toString("hex").toUpperCase(), email: u.email, name: u.name, amount, items, points: Math.round(amount * POINTS.perEuro), date: now.date, created: now.stamp, by };
+  const p = { id: "S" + crypto.randomBytes(3).toString("hex").toUpperCase(), email: u.email, name: u.name, amount, items, points: Boost.shopPoints(amount), ...(Boost.shopPoints(amount) > Math.round(amount * POINTS.perEuro) ? { boost: POINTS.boost.shopLabel || "Ropa extra" } : {}), date: now.date, created: now.stamp, by };
   await pipe([
     ["SET", "sh:" + p.id, JSON.stringify(p)],
     ["SADD", "ush:" + u.email, p.id],
@@ -2703,6 +2744,7 @@ const routes = {
     const site = await siteInfo();
     return {
       ...c,
+      boostText: Boost.boostText(), // frases del Club generadas desde POINTS.boost
       services: activeSvcs(),
       business: { ...c.business, ...contactOut(site.contact), rating: ratingOut(site.rating) },
       site: { photos: site.photos, theme: site.theme, notice: noticeOut(site.notice), gallery: GALLERY.filter((g) => site.photos[g]) },
@@ -2817,7 +2859,7 @@ const routes = {
     const email = code && (await cmd("GET", "refcode:" + code));
     if (!email) fail(404, "Ese código no existe.");
     const u = await getJSON("user:" + email);
-    return { name: String(u?.name || "un socio").split(" ")[0], points: POINTS.perFriend };
+    return { name: String(u?.name || "un socio").split(" ")[0], points: POINTS.friendWelcome ?? POINTS.perFriend };
   },
 
   // El «próximo hueco libre» de la portada: la primera hora de cualquiera del
@@ -2876,7 +2918,16 @@ const routes = {
       days[date] = [...new Set(team.flatMap((p, i) => freeTimes(p, s, date, busies[i], now, horizon, staff)))].sort();
       if (!days[date].length && NORMS.waitlist && team.some((p) => freeTimes(p, s, date, {}, now).length)) full.push(date);
     }
-    return { days, full };
+    // Puntos extra (información pública de la config): `base` = puntos de este servicio en una hora normal,
+    // `boost[fecha][hora]` = { m: multiplicador, pts, label } solo en las horas con extra de horas flojas.
+    const boost = {};
+    for (const [date, times] of Object.entries(days))
+      for (const t of times) {
+        const i = Boost.bookingPoints(s.price || 0, s.id, date, t);
+        if (i.mult > 1) (boost[date] ||= {})[t] = { m: i.mult, pts: i.pts, label: i.tags[0] };
+      }
+    const bp = Boost.bookingPoints(s.price || 0, s.id, "", "");
+    return { days, full, boost, base: bp.pts, baseLabel: bp.tags.join(" · ") };
   },
 
   // El móvil manda una clave nueva con cada intento de reserva. Si se corta la

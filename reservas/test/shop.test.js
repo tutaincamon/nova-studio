@@ -277,7 +277,8 @@ describe("cobro, estados y ganancias", { concurrency: 1 }, () => {
     const c = await http("POST", `staff/shop/${o1}/cobrar`, { body: {}, cookie: caja });
     assert.equal(c.status, 200, JSON.stringify(c.json));
     assert.equal(c.json.order.estado, "pagado");
-    assert.equal(c.json.puntos, 80 * 1 * (await http("GET", "catalog")).json.points.perEuro);
+    const pts = (await http("GET", "catalog")).json.points;
+    assert.equal(c.json.puntos, Math.round(80 * pts.perEuro * (pts.boost.shopMult || 1))); // la ropa lleva el extra del Club
     // Stock: baja de verdad y ya no está apartado.
     const t = await libres("camiseta-rosa", "L");
     assert.equal(t.stock, 3);
