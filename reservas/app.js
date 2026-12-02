@@ -1700,20 +1700,20 @@ const pages = {
     user = m.user;
     if (mem) memb = mem.mine;
     nav();
-    const L = leagueOf(m.earned),
+    const lg = leagueOf(m.earned),
       got = m.medals.filter((x) => x.got).length;
     show(
-      `<section class="ph" style="${leagueVars(L.league)}">
-        <div class="ph-top"><span class="ph-brand">${tl("SOCIO DEL <b>CLUB</b>", "CLUB <b>MEMBER</b>")}</span><span class="ph-league">${leagueArt(L.league)}${esc(L.label.toUpperCase())}</span></div>
+      `<section class="ph" style="${leagueVars(lg.league)}">
+        <div class="ph-top"><span class="ph-brand">${tl("SOCIO DEL <b>CLUB</b>", "CLUB <b>MEMBER</b>")}</span><span class="ph-league">${leagueArt(lg.league)}${esc(lg.label.toUpperCase())}</span></div>
         <div class="ph-id">
           <label class="ph-avatar" title="Cambiar foto">${user.photo ? `<img src="${esc(user.photo)}" alt="Tu foto">` : `<b>${initial(user.name || user.email)}</b>`}<span class="ph-cam">${svg(ICONS.camera)}</span><input type="file" accept="image/*" id="photo-in" class="sr-only"></label>
           <div class="ph-name"><h1>${esc(user.name || "Tu perfil")}</h1><span>${tl("Socio Nº", "Member No.")} ${String(user.no || 0).padStart(4, "0")} · ${tl("desde", "since")} ${esc(monthYear(user.since))}</span></div>
         </div>
         <div class="ph-count"><strong>${nf(m.earned)}</strong><span>${m.earned === 1 ? "punto" : "puntos"}<br>ganados</span></div>
-        <div class="ph-bar"><i style="width:${L.pct}%"></i></div>
+        <div class="ph-bar"><i style="width:${lg.pct}%"></i></div>
         <div class="ph-next">${
-          L.toNext
-            ? tl(`${nf(L.toNext)} ${L.toNext === 1 ? "punto" : "puntos"} para <b>✦ ${esc(L.nextLabel)}</b>`, `${nf(L.toNext)} ${L.toNext === 1 ? "point" : "points"} to <b>✦ ${esc(L.nextLabel)}</b>`)
+          lg.toNext
+            ? tl(`${nf(lg.toNext)} ${lg.toNext === 1 ? "punto" : "puntos"} para <b>✦ ${esc(lg.nextLabel)}</b>`, `${nf(lg.toNext)} ${lg.toNext === 1 ? "point" : "points"} to <b>✦ ${esc(lg.nextLabel)}</b>`)
             : tl(`Has llegado a lo más alto: <b>${esc(topLeague().name)}</b>`, `You've reached the very top: <b>${esc(topLeague().name)}</b>`)
         }</div>
       </section>
@@ -1729,11 +1729,11 @@ const pages = {
           : `<a class="appt-empty" href="#home"><strong>No tienes citas pendientes</strong><span>Reserva tu próximo corte en un minuto ›</span></a>`
       }
       ${installCard()}
-      ${leagueStrip(L.index)}
-      ${leagueBenefits(L, m.earned)}
-      ${nextBlock(m, L)}
+      ${leagueStrip(lg.index)}
+      ${leagueBenefits(lg, m.earned)}
+      ${nextBlock(m, lg)}
       ${medalsBlock(m)}
-      ${supplyBlock(L)}
+      ${supplyBlock(lg)}
       ${inviteBlock(m)}
       ${memberBlock(mem)}
       ${
@@ -1771,7 +1771,7 @@ const pages = {
     );
     $$("[data-scroll]").forEach((b) => (b.onclick = () => document.getElementById(b.dataset.scroll)?.scrollIntoView({ behavior: "smooth", block: "start" })));
     $("#install-btn")?.addEventListener("click", installNow);
-    celebrate(m, L);
+    celebrate(m, lg);
     $("#photo-in").onchange = async (e) => {
       const f = e.target.files[0];
       if (!f) return;
@@ -1882,29 +1882,29 @@ const pages = {
       return;
     }
     const m = await api("member"),
-      L = leagueOf(m.earned),
+      lg = leagueOf(m.earned),
       open = m.redemptions.filter((r) => r.status === "pending");
     show(
-      `<section class="pts" style="${leagueVars(L.league)}">
+      `<section class="pts" style="${leagueVars(lg.league)}">
         <span class="pts-tag">TUS PUNTOS</span>
         <strong class="pts-num">${nf(m.balance)}</strong>
         <p>${tl(
           `${P.perEuro} puntos por cada euro, en la silla y en ${esc(catalog.shop.name)} · +${P.perFriend} por cada amigo`,
           `${P.perEuro} points per euro, in the chair and at ${esc(catalog.shop.name)} · +${P.perFriend} per friend`,
         )}</p>
-        <div class="pts-league">${leagueArt(L.league)}<span>${tl(`Liga <b>${esc(L.label)}</b> · ${nf(m.earned)} puntos ganados`, `<b>${esc(L.label)}</b> league · ${nf(m.earned)} points earned`)}</span></div>
+        <div class="pts-league">${leagueArt(lg.league)}<span>${tl(`Liga <b>${esc(lg.label)}</b> · ${nf(m.earned)} puntos ganados`, `<b>${esc(lg.label)}</b> league · ${nf(m.earned)} points earned`)}</span></div>
       </section>` +
         `<a class="rk-mini" id="rk-mini" href="#ranking" hidden></a>` +
-        nextBlock(m, L) +
+        nextBlock(m, lg) +
         (open.length
           ? `<p class="section-label">Para recoger en el local</p><div class="rw-list">${open
               .map((r) => `<div class="rw ticket"><span class="rw-ic">${svg(ICONS.gift)}</span><div><strong>${esc(r.reward.name)}</strong><span>Enséñale este código a tu barbero</span></div><b class="tk-code">${esc(r.id)}</b></div>`)
               .join("")}</div>`
           : "") +
         `<p class="section-label">Premios del Club</p><div class="rw-list">${catalog.rewards.filter((r) => r.kind !== "mejora").map((r) => rewardRow(r, m.balance)).join("")}</div>` +
-        mejorasBlock(m.balance, L, open) +
-        supplyBlock(L) +
-        `<p class="section-label">Las ligas</p>${leagueList(L.index, m.earned)}` +
+        mejorasBlock(m.balance, lg, open) +
+        supplyBlock(lg) +
+        `<p class="section-label">Las ligas</p>${leagueList(lg.index, m.earned)}` +
         (boostLines() ? `<p class="section-label">${L("Puntos extra", "Bonus points")}</p><div class="card boost-card">${boostLines()}</div>` : "") +
         (m.moves.length
           ? `<p class="section-label">Movimientos</p><div class="card mv-list">${m.moves
@@ -1915,7 +1915,7 @@ const pages = {
         `<a class="btn wide secondary" style="margin-top:18px" href="#profile">Ver mi perfil y medallas</a>`,
     );
     rkMini();
-    celebrate(m, L);
+    celebrate(m, lg);
     $$("[data-redeem]").forEach(
       (b) =>
         (b.onclick = () => {
