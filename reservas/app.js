@@ -1875,7 +1875,8 @@ const pages = {
         )}</span></div></section>` +
           `<a class="btn wide" href="#home">Reservar mi primer corte</a><a class="btn wide secondary" style="margin-top:10px" href="#login">Ya soy del Club · Entrar</a>` +
           `<p class="section-label">Las ligas</p>${leagueList(-1)}` +
-          `<p class="section-label">Premios del Club</p><div class="rw-list">${catalog.rewards.map((r) => rewardRow(r, 0)).join("")}</div>` +
+          `<p class="section-label">Premios del Club</p><div class="rw-list">${catalog.rewards.filter((r) => r.kind !== "mejora").map((r) => rewardRow(r, 0)).join("")}</div>` +
+          mejorasBlock(0, null, []) +
           supplyBlock(null),
       );
       return;
@@ -1900,7 +1901,8 @@ const pages = {
               .map((r) => `<div class="rw ticket"><span class="rw-ic">${svg(ICONS.gift)}</span><div><strong>${esc(r.reward.name)}</strong><span>Enséñale este código a tu barbero</span></div><b class="tk-code">${esc(r.id)}</b></div>`)
               .join("")}</div>`
           : "") +
-        `<p class="section-label">Premios del Club</p><div class="rw-list">${catalog.rewards.map((r) => rewardRow(r, m.balance)).join("")}</div>` +
+        `<p class="section-label">Premios del Club</p><div class="rw-list">${catalog.rewards.filter((r) => r.kind !== "mejora").map((r) => rewardRow(r, m.balance)).join("")}</div>` +
+        mejorasBlock(m.balance, L, open) +
         supplyBlock(L) +
         `<p class="section-label">Las ligas</p>${leagueList(L.index, m.earned)}` +
         (boostLines() ? `<p class="section-label">${L("Puntos extra", "Bonus points")}</p><div class="card boost-card">${boostLines()}</div>` : "") +
@@ -2926,10 +2928,25 @@ async function rkMini() {
     el.hidden = false;
   } catch {}
 }
-function rewardRow(r, balance) {
-  const can = user && balance >= r.cost;
-  return `<div class="rw${can ? " can" : ""}"><span class="rw-ic">${svg(ICONS[r.icon] || ICONS.gift)}</span><div><strong>${esc(r.name)}</strong><span>${esc(r.desc)}</span>${
-    user && !can ? `<div class="md-bar"><i style="width:${Math.max(4, Math.round((balance / r.cost) * 100))}%"></i></div>` : ""
+// Mejoras: extras para tu próxima cita, a mitad de precio o de regalo. Con el ahorro en €.
+function mejorasBlock(balance, league, open) {
+  const list = catalog.rewards.filter((r) => r.kind === "mejora");
+  if (!list.length) return "";
+  const first = list.find((r) => r.id === "mejora-barba") || list[0];
+  return (
+    `<p class="section-label">Sube de nivel tu corte</p><div class="rw-list">${list.map((r) => rewardRow(r, balance, league, open)).join("")}</div>` +
+    `<p class="ag-free">${esc(first.name.replace(/ a mitad de precio$/, ""))}${first.gift ? "" : ": a mitad de precio"} por ${nf(first.cost)} puntos.</p>`
+  );
+}
+function rewardRow(r, balance, league, open = []) {
+  const lg = r.minLeague ? catalog.leagues.findIndex((l) => l.id === r.minLeague) : -1;
+  const locked = user && lg > 0 && (league?.index ?? 0) < lg;
+  const taken = open.some((x) => x.reward.id === r.id);
+  const save = r.kind === "mejora" ? (r.gift ? `Te regalamos ${euro(r.valueEur)} en producto` : `Ahorras ${euro(r.valueEur)}: pagas ${euro(r.payEur)}`) : "";
+  const note = [save, r.requires, locked ? `Desde la liga ${catalog.leagues[lg].name}` : "", taken ? "Ya lo tienes canjeado" : ""].filter(Boolean).join(" · ");
+  const can = user && balance >= r.cost && !locked && !taken;
+  return `<div class="rw${can ? " can" : ""}"><span class="rw-ic">${svg(ICONS[r.icon] || ICONS.gift)}</span><div><strong>${esc(r.name)}</strong><span>${esc(r.desc)}</span>${note ? `<span class="rw-save">${esc(note)}</span>` : ""}${
+    user && !can && !locked && !taken ? `<div class="md-bar"><i style="width:${Math.max(4, Math.round((balance / r.cost) * 100))}%"></i></div>` : ""
   }</div>${can ? `<button type="button" class="rw-btn" data-redeem="${esc(r.id)}">Canjear<small>${nf(r.cost)} pts</small></button>` : `<span class="rw-cost">${nf(r.cost)}<small>pts</small></span>`}</div>`;
 }
 // Recorta la foto en cuadrado y la deja en ~20 KB.

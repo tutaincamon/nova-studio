@@ -476,7 +476,9 @@ async function staffAgenda() {
   const canjes = rd.pending.length
     ? `<section class="ag-col"><div class="ag-head"><h2>Premios por entregar</h2><span>${rd.pending.length}</span></div>${rd.pending
         .map(
-          (x) => `<div class="ag-item rd-item"><time>${esc(x.id)}</time><div><strong>${esc(x.reward.name)}</strong><span>${esc(x.name || x.email)} · ${nf(x.reward.cost)} pts</span></div><span class="seg"><button type="button" class="small" data-rd="${esc(x.id)}" data-st="done">Entregado</button></span></div>`,
+          (x) => `<div class="ag-item rd-item"><time>${esc(x.id)}</time><div><strong>${esc(x.reward.name)}</strong>${
+            x.reward.kind === "mejora" ? `<span><b>Mejora:</b> ${esc(x.reward.gift ? "entrega una muestra" : `${(x.reward.serviceName || "servicio").toLowerCase()} al ${x.reward.discountPct} % — cobra solo ${euro(x.reward.payEur)}`)}</span>` : ""
+          }<span>${esc(x.name || x.email)} · ${nf(x.reward.cost)} pts</span></div><span class="seg"><button type="button" class="small" data-rd="${esc(x.id)}" data-st="done">Entregado</button></span></div>`,
         )
         .join("")}</section>`
     : "";
@@ -879,6 +881,8 @@ async function staffResumen() {
         <li><span>De ese ingreso, ya cobrado en caja</span><b>${euro(b.collected)}</b></li>
         ${recRow}
       </ul>
+      <p class="section-label">Mejoras del Club</p>
+      <ul class="caja-rows en-lines"><li><span>Mejoras canjeadas este mes (entregadas)</span><b>${r.club.mejoras}</b></li><li><span>Ticket extra generado (lo cobrado en la mejora, sin el descuento)</span><b>${euro(r.club.ticketExtra)}</b></li></ul>
       <p class="section-label">Tienda de la app</p>
       <ul class="caja-rows en-lines"><li><span>Pedidos pagados (${sh.units} ${sh.units === 1 ? "unidad" : "unidades"})</span><b>${sh.count} · ${euro(sh.total)}</b></li></ul>
       <p class="section-label">Ahorro frente a Booksy</p>

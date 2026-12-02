@@ -263,7 +263,20 @@ export const MEDAL_GROUPS = [
 ];
 
 // Premios que se canjean con puntos (≈ 7 % de vuelta). PENDIENTE de cerrar con NOVA.
-export const REWARDS = [
+// Cada premio lleva:
+//   kind        "gratis" (por defecto: el equipo lo entrega y ya) o "mejora" (un extra que se
+//               añade a una cita y que el cliente paga a medias, o una muestra).
+//   cost        puntos que cuesta. icon: un icono que ya existe en la app.
+//   desc        texto corto. requires: condición opcional («Con tu próxima cita»).
+//   minLeague   id de la liga mínima para canjearlo (opcional; mira LEAGUES).
+// Solo en las mejoras:
+//   halfOf      id del servicio o extra al que se aplica el descuento (se busca en SERVICES,
+//               EXTRAS y MEJORA_SERVICIOS; el precio sale de ahí). discountPct: % de descuento (50 = mitad).
+//   gift        true = muestra sin descuento: el equipo solo la entrega. valueEur: lo que vale.
+// El servidor calcula lo demás (precio que paga el cliente, ahorro en €) a partir de esto.
+// Servicios sueltos que solo existen como mejora del Club (no se reservan en la app).
+export const MEJORA_SERVICIOS = [{ id: "tratamiento", name: "Tratamiento facial/capilar", price: 12 }];
+const REWARDS_RAW = [
   { id: "bebida", name: "Bebida premium", cost: 300, desc: "Refresco, energética o café especial", icon: "cup" },
   { id: "barba", name: "Barba gratis con tu corte", cost: 600, desc: "Te cobramos solo el corte", icon: "beard" },
   { id: "lavado", name: "Lavado y peinado", cost: 600, desc: "Con tu próximo corte", icon: "drop" },
@@ -272,7 +285,28 @@ export const REWARDS = [
   { id: "supply-20", name: "20 € en NOVA Supply", cost: 2500, desc: "Para cualquier prenda de la tienda", icon: "bag" },
   { id: "privado", name: "Corte privado gratis", cost: 4500, desc: "Una hora con Airam", icon: "gem" },
   { id: "camiseta", name: "Camiseta NOVA Supply", cost: 5500, desc: "La que elijas de la colección en tienda", icon: "shirt" },
+  // Mejoras: suben el ticket de una cita (el cliente paga la otra mitad).
+  { id: "mejora-barba", kind: "mejora", name: "Arreglo de barba a mitad de precio", cost: 400, desc: "Sube de nivel tu corte", icon: "beard", halfOf: "barba", discountPct: 50, requires: "Con tu próxima cita" },
+  { id: "mejora-tratamiento", kind: "mejora", name: "Tratamiento facial/capilar al 50 %", cost: 900, desc: "Cuidado extra con tu corte", icon: "drop", halfOf: "tratamiento", discountPct: 50, requires: "Con tu próxima cita", minLeague: "cometa" },
+  { id: "mejora-muestra", kind: "mejora", name: "Muestra de producto", cost: 250, desc: "Pruébalo antes de comprarlo", icon: "jar", gift: true, valueEur: 5, requires: "Con tu próxima cita" },
 ];
+// Precio de lista de un servicio o extra para las mejoras (null si no existe).
+const mejoraPrecio = (id) => {
+  const x = [...SERVICES, ...EXTRAS, ...MEJORA_SERVICIOS].find((s) => s.id === id && !s.consult);
+  return x && Number(x.price) > 0 ? { price: Number(x.price), name: x.name } : null;
+};
+const eur2 = (n) => Math.round(n * 100) / 100;
+// Completa cada premio: kind por defecto y, en las mejoras, lo que paga el cliente y lo que ahorra.
+// Una mejora con un servicio que ya no existe se queda fuera del catálogo.
+export const REWARDS = REWARDS_RAW.flatMap((r) => {
+  if (r.kind !== "mejora") return [{ ...r, kind: "gratis" }];
+  if (r.gift) return [{ ...r, discountPct: 0, valueEur: eur2(Number(r.valueEur) || 0), payEur: 0 }];
+  const svc = mejoraPrecio(r.halfOf);
+  const pct = Math.min(100, Math.max(0, Number(r.discountPct) || 0));
+  if (!svc || !pct) return [];
+  const valueEur = eur2((svc.price * pct) / 100);
+  return [{ ...r, serviceId: r.halfOf, serviceName: svc.name, discountPct: pct, valueEur, payEur: eur2(svc.price - valueEur) }];
+});
 
 // ── Socio NOVA+ (membresía mensual de pago) ───────────────────────────────
 // Es una capa NUEVA y distinta del Club de puntos (que es gratis): el cliente

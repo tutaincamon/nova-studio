@@ -1,13 +1,13 @@
 // Una sola función para toda la API: vercel.json manda aquí /api/<lo que sea>.
 import crypto from "node:crypto";
 import { cmd, pipe, getJSON, setJSON, hgetall, usingMemory, scanKeys, dumpKeys, claim, hit } from "./_lib/store.js";
-import { SERVICES, PROVIDERS, RULES, BUSINESS, POINTS, MEDALS, REWARDS, COMMISSION, TRAINING, EXTRAS, PAY_METHODS, SHOP, MEMBERSHIP, RESUMEN, publicCatalog } from "./_lib/config.js";
+import { LEAGUES, SERVICES, PROVIDERS, RULES, BUSINESS, POINTS, MEDALS, REWARDS, COMMISSION, TRAINING, EXTRAS, PAY_METHODS, SHOP, MEMBERSHIP, RESUMEN, publicCatalog } from "./_lib/config.js";
 import * as T from "./_lib/time.js";
 import { codeMail, send, sendDetailed, sendSms, sendWhatsApp, shell, bookingLines, mailReady } from "./_lib/mail.js";
 import * as Card from "./_lib/stripe.js";
 import * as Sup from "./_lib/supply.js";
 import * as Shop from "./_lib/shop.js";
-import { leaguePerks } from "./_lib/league.js";
+import { leaguePerks, leagueAt } from "./_lib/league.js";
 import * as Of from "./_lib/oferta.js";
 import { accessPolicy, MAIL_NOT_READY } from "./_lib/access.js";
 import * as Tokens from "./_lib/assistant.js";
@@ -3317,11 +3317,21 @@ const routes = {
     try {
       const club = await clubOf(u);
       if (club.balance < reward.cost) fail(400, `Te faltan ${reward.cost - club.balance} puntos.`);
+      if (reward.minLeague) {
+        const need = LEAGUES.find((l) => l.id === reward.minLeague);
+        if (need && leagueAt(club.earned).index < LEAGUES.indexOf(need)) fail(400, `Este premio es desde la liga ${need.name}.`);
+      }
+      // Un solo canje activo del mismo premio a la vez.
+      if (club.redemptions.some((x) => x.status === "pending" && x.reward.id === reward.id)) fail(400, "Ya tienes este premio canjeado. Úsalo primero.");
+      const mejora =
+        reward.kind === "mejora"
+          ? { kind: "mejora", discountPct: reward.discountPct, serviceId: reward.serviceId || "", serviceName: reward.serviceName || "", gift: !!reward.gift, payEur: reward.payEur, valueEur: reward.valueEur }
+          : { kind: "gratis" };
       const r = {
         id: "C" + crypto.randomBytes(3).toString("hex").toUpperCase(),
         email: u.email,
         name: u.name,
-        reward: { id: reward.id, name: reward.name, cost: reward.cost },
+        reward: { id: reward.id, name: reward.name, cost: reward.cost, ...mejora },
         status: "pending",
         created: T.nowLocal().stamp,
       };
@@ -3971,8 +3981,18 @@ const routes = {
     const r = await getJSON("rd:" + params.id);
     if (!r) fail(404, "No existe ese canje.");
     if (!["done", "canceled"].includes(body.status)) fail(400, "Estado incorrecto.");
-    await setJSON("rd:" + r.id, { ...r, status: body.status, closed: T.nowLocal().stamp });
+    if (r.status !== "pending") fail(400, "Ese canje ya está cerrado.");
+    const now = T.nowLocal();
+    const upd = { ...r, status: body.status, closed: now.stamp };
+    // Mejora entregada: se apunta lo que se descontó y lo que se cobró (el ticket extra).
+    const mej = r.reward?.kind === "mejora" && body.status === "done";
+    if (mej) {
+      upd.discountEur = cents(Number(r.reward.valueEur) || 0);
+      upd.chargedEur = cents(Number(r.reward.payEur) || 0);
+    }
+    await setJSON("rd:" + r.id, upd);
     await cmd("SREM", "rdpending", r.id);
+    if (mej) await cmd("SADD", "rdmonth:" + now.date.slice(0, 7), r.id);
     return { ok: true };
   },
 
@@ -5385,8 +5405,12 @@ async function resumenDelMes(month) {
   const orders = (await Shop.all()).filter((o) => (o.paidAt || "").startsWith(month) && o.estado !== "cancelado" && o.estado !== "pendiente");
   const shop = { count: orders.length, units: orders.reduce((a, o) => a + o.items.reduce((n, l) => n + l.cantidad, 0), 0), total: cents(orders.reduce((a, o) => a + o.total, 0)) };
 
+  // Mejoras del Club entregadas en el mes: el ticket extra es lo cobrado en la mejora (no el descuento).
+  const mej = (await bookingsByIds2("rd:", await cmd("SMEMBERS", "rdmonth:" + month))).filter((x) => x.status === "done" && x.reward?.kind === "mejora");
+  const club = { mejoras: mej.length, ticketExtra: cents(mej.reduce((a, x) => a + (Number(x.chargedEur) || 0), 0)), descuento: cents(mej.reduce((a, x) => a + (Number(x.discountEur) || 0), 0)) };
+
   const monthly = Number(RESUMEN.booksyMonthly) || 0;
-  return { month, bookings, recovered, shop, booksy: { monthly, saved: monthly, estimate: true } };
+  return { month, bookings, recovered, shop, club, booksy: { monthly, saved: monthly, estimate: true } };
 }
 
 // ── Caja ───────────────────────────────────────────────────────────────────
@@ -5921,6 +5945,16 @@ async function demoLoad() {
       if (inviter) ops.push(["SADD", "refs:" + inviter.email, c.email]);
       if (i % 4 === 1 && used[i + 1]) ops.push(["SADD", "fr:" + c.email, used[i + 1].email], ["SADD", "fr:" + used[i + 1].email, c.email]);
     });
+    // Unos canjes de mejora creíbles: dos ya entregados este mes y uno por entregar.
+    const mejoras = REWARDS.filter((r) => r.kind === "mejora" && !r.gift);
+    used.slice(0, 3).forEach((c, i) => {
+      const rw = mejoras[i % mejoras.length];
+      if (!rw) return;
+      const id = "CD" + (i + 1) + "MJ";
+      const done = i < 2;
+      const rec = { id, email: c.email, name: c.name, reward: { id: rw.id, name: rw.name, cost: rw.cost, kind: "mejora", discountPct: rw.discountPct, serviceId: rw.serviceId, serviceName: rw.serviceName, gift: false, payEur: rw.payEur, valueEur: rw.valueEur }, status: done ? "done" : "pending", created: now.stamp, demo: true, ...(done ? { closed: now.stamp, discountEur: rw.valueEur, chargedEur: rw.payEur } : {}) };
+      ops.push(["SET", "rd:" + id, JSON.stringify(rec)], ["SADD", "urd:" + c.email, id], ["SADD", "demo:rd", id], done ? ["SADD", "rdmonth:" + now.date.slice(0, 7), id] : ["SADD", "rdpending", id]);
+    });
     ops.push(["SET", "demo:at", now.stamp], ["DEL", "contacts:list"], ...Array.from({ length: 13 }, (_, i) => ["DEL", "progm:" + shiftMonth(now.date.slice(0, 7), -i)]));
     await flush(true);
     const tm = await teamEmails();
@@ -5935,7 +5969,7 @@ async function demoLoad() {
 async function demoClear() {
   if ((await cmd("SET", "lock:demo", "1", "NX", "EX", 300)) !== "OK") fail(409, "Ya se está haciendo.");
   try {
-    const [listed, bks, pys] = await pipe([["SMEMBERS", "demo:users"], ["SMEMBERS", "demo:bk"], ["SMEMBERS", "demo:pay"]]);
+    const [listed, bks, pys, rds] = await pipe([["SMEMBERS", "demo:users"], ["SMEMBERS", "demo:bk"], ["SMEMBERS", "demo:pay"], ["SMEMBERS", "demo:rd"]]);
     // También los correos de prueba que no llegaron a apuntarse (si la carga se cortó).
     const emails = [...new Set([...listed, ...DEMO_NAMES.map((_, i) => `cliente${i + 1}${DEMO_DOMAIN}`)])];
     // Además de lo apuntado, todo lo que se haya hecho después con esas cuentas
@@ -5963,7 +5997,8 @@ async function demoClear() {
     }
     for (let i = 1; i <= DEMO_NAMES.length; i++) ops.push(["DEL", "refcode:DEMO" + String(i).padStart(3, "0")]);
     const now = T.nowLocal();
-    ops.push(["DEL", "demo:users"], ["DEL", "demo:bk"], ["DEL", "demo:pay"], ["DEL", "demo:at"], ["DEL", "contacts:list"], ["INCR", "lb:ver"]);
+    for (const id of rds) ops.push(["DEL", "rd:" + id], ["SREM", "rdpending", id], ["SREM", "rdmonth:" + now.date.slice(0, 7), id]);
+    ops.push(["DEL", "demo:rd"], ["DEL", "demo:users"], ["DEL", "demo:bk"], ["DEL", "demo:pay"], ["DEL", "demo:at"], ["DEL", "contacts:list"], ["INCR", "lb:ver"]);
     ops.push(...Array.from({ length: 13 }, (_, i) => ["DEL", "progm:" + shiftMonth(now.date.slice(0, 7), -i)]));
     while (ops.length) await pipe(ops.splice(0, 400));
     return { ok: true, users: listed.length, bookings: books.length, pays: pays.length };
