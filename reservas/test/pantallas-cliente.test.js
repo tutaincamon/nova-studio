@@ -163,11 +163,10 @@ test("pantallas del cliente sin errores de render", async (t) => {
     await visit("#rewards", "rewards", (txt) => assert.match(txt, /TUS PUNTOS/i, "#rewards debe mostrar «TUS PUNTOS»"));
     await visit("#ranking", "ranking");
     await visit("#ranking/amigos", "ranking/amigos");
-    if (await evalJs(`!!document.querySelector('[data-per="month"]')`)) {
-      await evalJs(`(location.hash="ranking",document.querySelector('[data-per="month"]').click())`);
-      await sleep(400);
-      const txt = await settle("ranking mensual");
-      assert.ok(!/Vaya…/.test(txt), "ranking mes: " + txt.slice(0, 200));
+    await visit("#ranking", "ranking (total y mes)");
+    if (await evalJs(`!!document.querySelector('#rk-month')`)) {
+      const order = await evalJs(`(() => { const a = document.querySelector('#rk-total'), b = document.querySelector('#rk-month'); return !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); })()`);
+      assert.equal(order, true, "#ranking: el total debe ir ANTES que el mes en el DOM");
     }
     await visit("#profile", "profile");
     for (const h of ["productos", "supply", "formacion", "login", "servicios"]) await visit("#" + h, h);

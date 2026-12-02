@@ -1,5 +1,5 @@
 // Ranking del mes del Club: cuentas de fechas y puestos (sin acceso a la base de datos).
-// Los puntos del mes salen SIEMPRE de movimientos con fecha (citas cobradas, ropa, amigos);
+// Los puntos del mes salen SIEMPRE de movimientos con fecha (citas cobradas, ropa, amigos, bienvenida);
 // nunca se acumulan a mano, así que se pueden recalcular en cualquier momento.
 import * as T from "./time.js";
 

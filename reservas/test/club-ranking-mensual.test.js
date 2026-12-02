@@ -138,7 +138,7 @@ describe("ranking del mes (servidor)", () => {
     assert.ok(m.earned >= 100 + 600 + 300, "total = bienvenida + mes pasado + este mes");
     const mo = await rank(a, "period=month");
     assert.equal(mo.json.period, "month");
-    assert.equal(mo.json.me.p, 300, "este mes solo cuenta lo de este mes");
+    assert.equal(mo.json.me.p, 100 + 300, "este mes: la bienvenida (alta de hoy) y lo de este mes, no el mes pasado");
     assert.equal(mo.json.me.p < r.json.me.p, true);
     assert.equal(mo.json.month.id, cur);
     assert.ok(mo.json.month.left >= 1 && mo.json.month.left <= 31);
@@ -147,12 +147,37 @@ describe("ranking del mes (servidor)", () => {
 
   test("este mes: lista con solo los puntos del mes y sin ocultos", async () => {
     const mo = await rank(a, "period=month");
-    assert.deepEqual(mo.json.rows.map((x) => [x.n, x.p, x.r]), [["Ana Mes", 300, 1]]);
-    // Para llegar al top 3 y al mínimo le faltan 0 (ya es 1º con 300 ≥ 150).
+    assert.deepEqual(mo.json.rows[0] && [mo.json.rows[0].n, mo.json.rows[0].p, mo.json.rows[0].r], ["Ana Mes", 400, 1]);
+    assert.deepEqual(mo.json.rows.slice(1).map((x) => [x.n, x.p].join()).sort(), ["Beto Mes,100", "Carla Mes,100", "Dani Mes,100"], "los demás solo suman su bienvenida");
+    assert.ok(!mo.json.rows.some((x) => /Eva/.test(x.n)), "el oculto no sale");
     assert.equal(mo.json.month.gap, 0);
     const mc = await rank(c, "period=month");
-    assert.equal(mc.json.me, null);
-    assert.equal(mc.json.month.gap, 150, "sin puntos este mes: le faltan los 150 del mínimo");
+    assert.equal(mc.json.me.p, 100, "solo la bienvenida de este mes");
+    assert.equal(mc.json.month.gap, 50, "le faltan 50 para el mínimo de 150");
+  });
+
+  test("la bienvenida cuenta en el mes del alta (con su fecha), no en otro", async () => {
+    const mo = await rank(a, "period=month");
+    assert.equal(mo.json.rows.find((x) => x.n === "Beto Mes").p, POINTS.welcome, "alta de este mes: suma la bienvenida");
+    // Un alta del mes pasado: la bienvenida cuenta allí y no en este mes.
+    const f = await client("mes-f@x.com", "Fran Viejo");
+    const u = await getJSON("user:" + f.email);
+    await setJSON("user:" + f.email, { ...u, created: prev + "-03 10:00" });
+    await resync(f);
+    const mf = await rank(f, "period=month");
+    assert.equal(mf.json.me, null, "su bienvenida es de otro mes: este mes no suma");
+    assert.ok(!mf.json.rows.some((x) => x.n === "Fran Viejo"));
+    const mem = await member(f);
+    assert.equal(mem.byMonth[prev][0], POINTS.welcome, "cuenta en el mes del alta");
+    assert.equal(mem.byMonth[cur], undefined);
+    assert.equal((await rank(f)).json.me.p, mem.earned, "el total no cambia");
+  });
+
+  test("GET ranking por defecto sigue igual (lista de siempre)", async () => {
+    const r = await rank(a);
+    assert.equal(r.json.period, undefined);
+    assert.ok(r.json.rows.length >= 4 && r.json.rows[0].p >= r.json.rows[1].p);
+    assert.equal(r.json.rows.find((x) => x.me).p, r.json.me.p);
   });
 
   test("cierre: top 3 con desempate, minPoints y privacidad", async () => {
@@ -179,7 +204,7 @@ describe("ranking del mes (servidor)", () => {
     assert.equal(JSON.stringify(await getJSON("lbw:" + prev)), before);
     // Y el ranking de este mes sigue sin él.
     const mo = await rank(a, "period=month");
-    assert.ok(!mo.json.rows.some((x) => x.n === "Dani Mes"));
+    assert.equal(mo.json.rows.find((x) => x.n === "Dani Mes").p, 100, "los 500 € del mes pasado no suman a este mes");
   });
 
   test("solo el ganador ve el aviso, hasta que se entregue", async () => {
@@ -213,7 +238,7 @@ describe("ranking del mes (servidor)", () => {
   test("ranking de amigos del mes y mes apagado", async () => {
     const f = await rank(a, "period=month&scope=friends");
     assert.equal(f.json.rows.length, 1);
-    assert.equal(f.json.rows[0].p, 300);
+    assert.equal(f.json.rows[0].p, 400);
     MONTHLY.enabled = false;
     try {
       const r = await rank(a, "period=month");
