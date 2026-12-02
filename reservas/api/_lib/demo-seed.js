@@ -10,8 +10,8 @@
 // marca y se reintenta en la siguiente petición. Se dispara en la primera
 // petición a la API (ver handler.js), así que también corre en Vercel.
 //
-// Qué crea: ~10 clientes @demo.nova.test, 3 socios NOVA+, citas del mes
-// anterior y del actual (las pasadas, cobradas; las próximas, por cobrar),
+// Qué crea: ~46 clientes @demo.nova.test (unos vienen 4+ veces al mes, otros 2 o 1, y 6 nuevos), 3 socios NOVA+, citas de ≈7 meses
+// hasta hoy (las pasadas, cobradas; las próximas, por cobrar),
 // algunas hechas por el equipo (by: "staff") y otras por la app (by: "client"),
 // cancelaciones de la app (unas con su hueco ocupado después por otra cita) y
 // 4 pedidos de la tienda de la app.
@@ -24,7 +24,7 @@ import * as Sup from "./supply.js";
 export const DEMO_DOMAIN = "@demo.nova.test";
 const READY = "demoseed:ready";
 
-const CLIENTS = [
+const BASE = [
   ["Jonay Suárez", "jonay"],
   ["Yeray Vega", "yeray"],
   ["Kevin Santana", "kevin"],
@@ -35,7 +35,26 @@ const CLIENTS = [
   ["Dani Cabrera", "dani"],
   ["Saúl Trujillo", "saul"],
   ["Néstor Batista", "nestor"],
-].map(([name, id], i) => ({ name, email: id + DEMO_DOMAIN, no: 200 + i, ref: id.toUpperCase().slice(0, 5) + "D" + i }));
+];
+// Más clientes para las estadísticas: 30 «de siempre» (unos vienen mucho, otros poco) y 6
+// nuevos de los últimos meses (ver `NEWS`). Los 10 primeros no cambian.
+const NAMES = ["Airam Hernández", "Beto Quintana", "Cristo Alonso", "Dailos Pérez", "Efrén Medina", "Fran Rguez", "Guacimara Soto", "Héctor Brito", "Ismael Cruz", "Jesús Ojeda", "Kilian Franco", "Leo Navarro", "Manu Falcón", "Noé Betancor", "Óscar Déniz", "Pablo Luis", "Quique Sosa", "Rubén Armas", "Samuel Gil", "Tomás Rivero", "Unai Viera", "Víctor Henríquez", "Yone Acosta", "Zebenzuí Mora", "Alexis Peña", "Borja Santos", "Cayetano Lima", "Dácil Rosales", "Eliezer Pino", "Fabián Torres"];
+const NEW_NAMES = ["Gabriel Lorenzo", "Hugo Barrera", "Iker Domínguez", "Jaime Ortega", "Lucas Padrón", "Mario Expósito"];
+const ALL = [...BASE.map(([name, id]) => [name, id]), ...NAMES.map((n) => [n, plainId(n)]), ...NEW_NAMES.map((n) => [n, plainId(n)])];
+function plainId(n) {
+  return n.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(" ")[0] + "." + n.split(" ")[1].normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().slice(0, 3);
+}
+const REGULARS = BASE.length + NAMES.length; // los demás (los últimos 6) son nuevos
+const POOL = ALL.map(([name, id], i) => ({
+  name,
+  email: id + DEMO_DOMAIN,
+  no: 200 + i,
+  ref: id.replace(/\W/g, "").toUpperCase().slice(0, 5) + "D" + i,
+  phone: i < BASE.length ? "+34 600 000 0" + String(10 + i) : "+34 6" + String(10200000 + i * 7919).slice(0, 8),
+  // Citas por «vuelta» de reservas: 5 = viene 4 o más veces al mes, 2 = unas 2, 1 = una.
+  weight: i >= REGULARS ? 0 : i % 6 === 0 ? 7 : [1, 2, 3].includes(i % 6) ? 2 : 1,
+}));
+const CLIENTS = POOL;
 const MEMBERS = [0, 2, 5]; // índices de CLIENTS que son socios NOVA+
 
 const shiftMonth = (key, n) => {
@@ -80,11 +99,11 @@ async function seed() {
   };
 
   // ── Clientes ──
-  for (const [i, c] of CLIENTS.entries()) {
-    const u = { email: c.email, name: c.name, phone: "+34 600 000 0" + String(10 + i), no: c.no, created: T.addDays(today, -200 + i * 9) + " 10:00", verified: T.addDays(today, -120 + i * 5) + " 10:00", ref: c.ref, demo: true };
+  for (const [i, c] of POOL.entries()) {
+    const u = { email: c.email, name: c.name, phone: c.phone, no: c.no, created: T.addDays(today, -200 + (i % 10) * 9) + " 10:00", verified: T.addDays(today, -120 + (i % 10) * 5) + " 10:00", ref: c.ref, demo: true };
     ops.push(["SET", "user:" + c.email, JSON.stringify(u)], ["SADD", "users", c.email], ["SET", "refcode:" + c.ref, c.email]);
   }
-  ops.push(["SET", "seq:member", String(200 + CLIENTS.length)]);
+  ops.push(["SET", "seq:member", String(200 + POOL.length)]);
 
   // ── Citas ──
   let n = 0;
@@ -105,7 +124,7 @@ async function seed() {
       attendance: date < today ? "done" : "unmarked",
       email: client.email,
       name: client.name,
-      phone: "+34 600 000 000",
+      phone: client.phone,
       by: "client",
       ...extra,
     };
@@ -116,19 +135,27 @@ async function seed() {
 
   const SLOTS = ["10:00", "10:30", "11:00", "11:30", "12:00", "12:30", "13:00", "13:30", "16:00", "16:30", "17:00", "17:30", "18:00", "18:30", "19:00"];
   const days = [];
-  for (let d = `${prevM}-01`; d <= T.addDays(today, 6); d = T.addDays(d, 1)) if (open(d)) days.push(d);
+  // Historia más atrás (≈7 meses) para que las estadísticas de 3 y 6 meses tengan datos.
+  for (let d = minStamp(`${prevM}-01`, T.addDays(today, -215)); d <= T.addDays(today, 6); d = T.addDays(d, 1)) if (open(d)) days.push(d);
   const taken = new Set(); // barbero|fecha|hora
+  const sameDay = new Set();
+  const wheel = []; // índices de cliente repetidos según su frecuencia, intercalados
+  for (let r = 0; r < 7; r++) for (const [i, c] of POOL.entries()) if (c.weight > r) wheel.push(i);
+  let wi = 0;
   const free = (barber, date, start) => !taken.has(`${barber}|${date}|${start}`);
   for (const [di, date] of days.entries()) {
     const sat = T.weekday(date) === 6;
     const slots = sat ? SLOTS.slice(0, 7) : SLOTS;
     for (const [bi, p] of PROVIDERS.entries()) {
-      const per = 2 + ((di + bi) % 2); // 2 o 3 citas por barbero y día
+      const per = 1 + ((di + bi) % 2); // 1 o 2 citas por barbero y día
       for (let k = 0; k < per; k++) {
         const start = slots[(di * 3 + bi * 5 + k * 4) % slots.length];
         if (!free(p.id, date, start)) continue;
         taken.add(`${p.id}|${date}|${start}`);
-        const ci = (di + bi * 3 + k * 2) % CLIENTS.length;
+        // Cada cliente según su frecuencia (rueda ponderada); sin repetir cliente el mismo día.
+        let ci = wheel[(wi++ * 7) % wheel.length];
+        for (let t = 0; t < wheel.length && sameDay.has(date + ci); t++) ci = wheel[(wi++ * 7) % wheel.length];
+        sameDay.add(date + ci);
         const sid = (di + k) % 3 === 0 ? "corte-barba" : "corte";
         // Una de cada cinco la apuntó el equipo a mano; el resto, la app.
         const by = (di + bi + k) % 5 === 4 ? "staff" : "client";
@@ -160,11 +187,29 @@ async function seed() {
     Object.assign(cand, { status: "canceled", canceledBy: "client", canceledAt, attendance: "unmarked" });
     if (recovered) {
       // Otra persona coge justo esa franja (mismo barbero, mismo día) unas horas después.
-      const other = CLIENTS[(CLIENTS.findIndex((c) => c.email === cand.email) + 4) % CLIENTS.length];
+      const other = CLIENTS[(CLIENTS.findIndex((c) => c.email === cand.email) + 4) % REGULARS];
       const created = maxStamp(minStamp(T.addDays(date, -1) + " 18:00", today + " 07:00"), canceledAt.slice(0, 11) + "13:00");
       mk(date, cand.start, cand.provider.id, other, cand.service.id, { created });
     }
   }
+
+  // Clientes nuevos de los últimos meses (1 o 2 visitas): primera visita hace tantos días.
+  const NEWS = [[95, 50, 12], [70, 55], [52], [40, 8], [20], [9]];
+  for (const [k, visits] of NEWS.entries()) {
+    const c = POOL[REGULARS + k];
+    for (const [j, ago] of visits.entries()) {
+      let date = T.addDays(today, -ago);
+      while (!open(date)) date = T.addDays(date, -1);
+      const p = PROVIDERS[(k + j) % PROVIDERS.length];
+      const start = SLOTS.find((t) => free(p.id, date, t));
+      if (!start) continue;
+      taken.add(`${p.id}|${date}|${start}`);
+      mk(date, start, p.id, c, j % 2 ? "corte-barba" : "corte");
+    }
+  }
+  // Dos no presentados recientes (no se cobran).
+  const recent = bookings.filter((b) => b.status === "confirmed" && b.by === "client" && b.date < today && b.date >= T.addDays(today, -25));
+  for (const b of [recent[Math.floor(recent.length / 3)], recent[Math.floor((recent.length * 2) / 3)]].filter(Boolean)) b.attendance = "absent";
 
   // Cobros en caja de las citas ya pasadas (con la forma de pago alternada).
   let pi = 0;
@@ -175,7 +220,7 @@ async function seed() {
       ["SADD", "ubk:" + b.email, b.id],
     ];
     if (b.status === "confirmed") idx.push(["HSET", `occ:${b.provider.id}:${b.date.slice(0, 7)}`, b.id, `${b.date}|${b.start}|${b.end}`]);
-    if (b.status === "confirmed" && b.date < today) {
+    if (b.status === "confirmed" && b.date < today && b.attendance !== "absent") {
       const x = { id: "CD" + b.id.slice(2), provider: b.provider, items: [{ id: b.service.id, name: b.service.name, price: b.service.price }], amount: b.service.price, method: pi++ % 3 ? "tarjeta" : "efectivo", name: b.name, booking: b.id, date: b.date, time: b.end, created: b.date + " " + b.end, by: b.provider.id };
       b.pay = { id: x.id, amount: x.amount, method: x.method };
       idx[0] = ["SET", "bk:" + b.id, JSON.stringify(b)];
