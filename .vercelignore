@@ -22,3 +22,7 @@ README.md
 
 # App de reservas: es otro proyecto de Vercel (nova.appflu.es)
 reservas/
+
+# Pruebas y documentación interna de los pedidos online (no son parte de la web)
+test/
+docs/
