@@ -2220,7 +2220,8 @@ main:has(.ag-wide) { max-width: 1180px; }
 .lg-benefits p { margin: 0 0 4px; font-size: 13px; }
 
 /* Ranking del mes: premios, días que quedan y aviso al ganador */
-.rk-per { margin: 0 0 12px; }
+.rk-h { margin: 22px 0 10px; font-size: 1.05rem; }
+#rk-month { margin-top: 12px; }
 .rk-won { margin: 0 0 12px; padding: 14px 16px; border: 1px solid var(--ink); background: var(--bg); display: grid; gap: 4px; }
 .rk-won strong { font-family: var(--serif); font-weight: 800; font-size: 16px; }
 .rk-won span { font-size: 14px; }

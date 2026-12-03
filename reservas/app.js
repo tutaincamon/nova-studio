@@ -1700,20 +1700,20 @@ const pages = {
     user = m.user;
     if (mem) memb = mem.mine;
     nav();
-    const L = leagueOf(m.earned),
+    const lg = leagueOf(m.earned),
       got = m.medals.filter((x) => x.got).length;
     show(
-      `<section class="ph" style="${leagueVars(L.league)}">
-        <div class="ph-top"><span class="ph-brand">${tl("SOCIO DEL <b>CLUB</b>", "CLUB <b>MEMBER</b>")}</span><span class="ph-league">${leagueArt(L.league)}${esc(L.label.toUpperCase())}</span></div>
+      `<section class="ph" style="${leagueVars(lg.league)}">
+        <div class="ph-top"><span class="ph-brand">${tl("SOCIO DEL <b>CLUB</b>", "CLUB <b>MEMBER</b>")}</span><span class="ph-league">${leagueArt(lg.league)}${esc(lg.label.toUpperCase())}</span></div>
         <div class="ph-id">
           <label class="ph-avatar" title="Cambiar foto">${user.photo ? `<img src="${esc(user.photo)}" alt="Tu foto">` : `<b>${initial(user.name || user.email)}</b>`}<span class="ph-cam">${svg(ICONS.camera)}</span><input type="file" accept="image/*" id="photo-in" class="sr-only"></label>
           <div class="ph-name"><h1>${esc(user.name || "Tu perfil")}</h1><span>${tl("Socio Nº", "Member No.")} ${String(user.no || 0).padStart(4, "0")} · ${tl("desde", "since")} ${esc(monthYear(user.since))}</span></div>
         </div>
         <div class="ph-count"><strong>${nf(m.earned)}</strong><span>${m.earned === 1 ? "punto" : "puntos"}<br>ganados</span></div>
-        <div class="ph-bar"><i style="width:${L.pct}%"></i></div>
+        <div class="ph-bar"><i style="width:${lg.pct}%"></i></div>
         <div class="ph-next">${
-          L.toNext
-            ? tl(`${nf(L.toNext)} ${L.toNext === 1 ? "punto" : "puntos"} para <b>✦ ${esc(L.nextLabel)}</b>`, `${nf(L.toNext)} ${L.toNext === 1 ? "point" : "points"} to <b>✦ ${esc(L.nextLabel)}</b>`)
+          lg.toNext
+            ? tl(`${nf(lg.toNext)} ${lg.toNext === 1 ? "punto" : "puntos"} para <b>✦ ${esc(lg.nextLabel)}</b>`, `${nf(lg.toNext)} ${lg.toNext === 1 ? "point" : "points"} to <b>✦ ${esc(lg.nextLabel)}</b>`)
             : tl(`Has llegado a lo más alto: <b>${esc(topLeague().name)}</b>`, `You've reached the very top: <b>${esc(topLeague().name)}</b>`)
         }</div>
       </section>
@@ -1729,11 +1729,11 @@ const pages = {
           : `<a class="appt-empty" href="#home"><strong>No tienes citas pendientes</strong><span>Reserva tu próximo corte en un minuto ›</span></a>`
       }
       ${installCard()}
-      ${leagueStrip(L.index)}
-      ${leagueBenefits(L, m.earned)}
-      ${nextBlock(m, L)}
+      ${leagueStrip(lg.index)}
+      ${leagueBenefits(lg, m.earned)}
+      ${nextBlock(m, lg)}
       ${medalsBlock(m)}
-      ${supplyBlock(L)}
+      ${supplyBlock(lg)}
       ${inviteBlock(m)}
       ${memberBlock(mem)}
       ${
@@ -1771,7 +1771,7 @@ const pages = {
     );
     $$("[data-scroll]").forEach((b) => (b.onclick = () => document.getElementById(b.dataset.scroll)?.scrollIntoView({ behavior: "smooth", block: "start" })));
     $("#install-btn")?.addEventListener("click", installNow);
-    celebrate(m, L);
+    celebrate(m, lg);
     $("#photo-in").onchange = async (e) => {
       const f = e.target.files[0];
       if (!f) return;
@@ -1882,29 +1882,29 @@ const pages = {
       return;
     }
     const m = await api("member"),
-      L = leagueOf(m.earned),
+      lg = leagueOf(m.earned),
       open = m.redemptions.filter((r) => r.status === "pending");
     show(
-      `<section class="pts" style="${leagueVars(L.league)}">
+      `<section class="pts" style="${leagueVars(lg.league)}">
         <span class="pts-tag">TUS PUNTOS</span>
         <strong class="pts-num">${nf(m.balance)}</strong>
         <p>${tl(
           `${P.perEuro} puntos por cada euro, en la silla y en ${esc(catalog.shop.name)} · +${P.perFriend} por cada amigo`,
           `${P.perEuro} points per euro, in the chair and at ${esc(catalog.shop.name)} · +${P.perFriend} per friend`,
         )}</p>
-        <div class="pts-league">${leagueArt(L.league)}<span>${tl(`Liga <b>${esc(L.label)}</b> · ${nf(m.earned)} puntos ganados`, `<b>${esc(L.label)}</b> league · ${nf(m.earned)} points earned`)}</span></div>
+        <div class="pts-league">${leagueArt(lg.league)}<span>${tl(`Liga <b>${esc(lg.label)}</b> · ${nf(m.earned)} puntos ganados`, `<b>${esc(lg.label)}</b> league · ${nf(m.earned)} points earned`)}</span></div>
       </section>` +
         `<a class="rk-mini" id="rk-mini" href="#ranking" hidden></a>` +
-        nextBlock(m, L) +
+        nextBlock(m, lg) +
         (open.length
           ? `<p class="section-label">Para recoger en el local</p><div class="rw-list">${open
               .map((r) => `<div class="rw ticket"><span class="rw-ic">${svg(ICONS.gift)}</span><div><strong>${esc(r.reward.name)}</strong><span>Enséñale este código a tu barbero</span></div><b class="tk-code">${esc(r.id)}</b></div>`)
               .join("")}</div>`
           : "") +
         `<p class="section-label">Premios del Club</p><div class="rw-list">${catalog.rewards.filter((r) => r.kind !== "mejora").map((r) => rewardRow(r, m.balance)).join("")}</div>` +
-        mejorasBlock(m.balance, L, open) +
-        supplyBlock(L) +
-        `<p class="section-label">Las ligas</p>${leagueList(L.index, m.earned)}` +
+        mejorasBlock(m.balance, lg, open) +
+        supplyBlock(lg) +
+        `<p class="section-label">Las ligas</p>${leagueList(lg.index, m.earned)}` +
         (boostLines() ? `<p class="section-label">${L("Puntos extra", "Bonus points")}</p><div class="card boost-card">${boostLines()}</div>` : "") +
         (m.moves.length
           ? `<p class="section-label">Movimientos</p><div class="card mv-list">${m.moves
@@ -1915,7 +1915,7 @@ const pages = {
         `<a class="btn wide secondary" style="margin-top:18px" href="#profile">Ver mi perfil y medallas</a>`,
     );
     rkMini();
-    celebrate(m, L);
+    celebrate(m, lg);
     $$("[data-redeem]").forEach(
       (b) =>
         (b.onclick = () => {
@@ -2724,47 +2724,39 @@ let rkGen = 0,
   rkLast = null,
   rkTimer = 0;
 const RK_EVERY = 6000;
-// «Este mes | Siempre»: el mes empieza de cero cada día 1 y da premio al top 3 (catalog.monthly).
-let rkPeriod = "month";
-const rkPer = () => (catalog.monthly && rkPeriod === "month" ? "month" : "all");
+// Dos bloques a la vez: primero el ranking de siempre (total) y debajo el del mes (premios al top 3, catalog.monthly).
+let rkLastM = null;
 const monthWord = (id) => {
   const [y, m] = String(id).split("-").map(Number);
   return new Date(y, m - 1, 1).toLocaleDateString(LOC(), { month: "long" });
 };
 const placeWord = (n) => L(`${n}º`, `#${n}`);
 const rkUrl = (scope, per) => `ranking?scope=${scope}${per === "month" ? "&period=month" : ""}`;
+const rkBoth = (scope, suffix = "") => Promise.all([api(rkUrl(scope, "all") + suffix), catalog.monthly ? api(rkUrl(scope, "month") + suffix).catch(() => null) : null]);
 async function rankingPage(scope) {
   const gen = ++rkGen;
-  rkLast = null;
-  const per = rkPer();
-  const r = await api(rkUrl(scope, per));
+  rkLast = rkLastM = null;
+  const [r, rm] = await rkBoth(scope);
   if (gen !== rkGen) return;
   show(
     heading("Ranking", L("Puntos ganados en el Club. Canjear premios no te hace bajar.", "Points earned in the Club. Redeeming rewards doesn't move you down.")) +
       `<div class="tabs rk-tabs"><a href="#ranking" class="${scope === "global" ? "active" : ""}">${L("Todo el Club", "Whole Club")}</a><a href="#ranking/amigos" class="${scope === "friends" ? "active" : ""}">${L("Amigos", "Friends")}</a></div>
-       ${catalog.monthly ? `<div class="tabs rk-per" role="tablist"><a href="#" data-per="month" role="tab" class="${per === "month" ? "active" : ""}">${L("Este mes", "This month")}</a><a href="#" data-per="all" role="tab" class="${per === "all" ? "active" : ""}">${L("Siempre", "All time")}</a></div>` : ""}
        <div id="rk-won"></div><div class="rk-bar"><span class="rk-live" title="${L("Se actualiza solo", "Updates by itself")}"><i aria-hidden="true"></i>${L("En directo", "Live")}</span></div>
-       <div id="rk-me" aria-live="polite"></div><ol id="rk-list" class="rk-list"></ol><div id="rk-foot"></div>`,
-  );
-  $$(".rk-per a").forEach(
-    (a) =>
-      (a.onclick = (e) => {
-        e.preventDefault();
-        if (rkPeriod === a.dataset.per) return;
-        rkPeriod = a.dataset.per;
-        rankingPage(scope);
-      }),
+       <section id="rk-total"><h2 class="rk-h">${L("En total", "All time")}</h2><div id="rk-me" aria-live="polite"></div><ol id="rk-list" class="rk-list"></ol><div id="rk-foot"></div></section>
+       ${catalog.monthly ? `<section id="rk-month"><h2 class="rk-h">${L("Este mes", "This month")}</h2><div id="rk-me-m" aria-live="polite"></div><ol id="rk-list-m" class="rk-list"></ol></section>` : ""}`,
   );
   rkDraw(r);
+  if (rm) rkDrawM(rm);
   rkPoll(gen);
 }
 async function rkFetch(gen, force) {
   const s = rkLast;
   if (!s) return;
   try {
-    const r = await api(`${rkUrl(s.scope, s.period === "month" ? "month" : "all")}${force ? "" : "&v=" + encodeURIComponent(s.v)}`);
+    const [r, rm] = await rkBoth(s.scope, force ? "" : "&v=" + encodeURIComponent(s.v));
     if (gen !== rkGen || document.body.dataset.page !== "ranking" || !$("#rk-list")) return;
     if (!r.same) rkDraw(r);
+    if (rm && !rm.same && $("#rk-list-m")) rkDrawM(rm);
   } catch {}
 }
 function rkPoll(gen) {
@@ -2781,9 +2773,9 @@ document.addEventListener("visibilitychange", () => {
 });
 const ptsWord = (n) => (n === 1 ? L("punto", "point") : L("puntos", "points"));
 function rkDraw(r) {
-  const prev = rkLast && rkLast.scope === r.scope && rkLast.period === r.period ? rkLast : null;
+  const prev = rkLast && rkLast.scope === r.scope ? rkLast : null;
   rkLast = r;
-  $("#rk-won").innerHTML = rkWon(r);
+  if (r.won) $("#rk-won").innerHTML = rkWon(r);
   $("#rk-me").innerHTML = rkMe(r);
   rkList(r);
   $("#rk-foot").innerHTML = rkFoot(r);
@@ -2815,6 +2807,21 @@ function rkDraw(r) {
         }),
   );
 }
+// El bloque del mes (debajo del total): premios, días que quedan, tu puesto y su lista.
+function rkDrawM(r) {
+  rkLastM = r;
+  if (r.won) $("#rk-won").innerHTML = rkWon(r);
+  $("#rk-me-m").innerHTML = rkMe(r);
+  rkList(r, "#rk-list-m");
+  $$("#rk-list-m [data-friend]").forEach(
+    (el) =>
+      (el.onclick = el.onkeydown =
+        (e) => {
+          if (e.type === "keydown" && e.key !== "Enter") return;
+          rkFriendSheet(r.rows.find((x) => String(x.k) === el.dataset.k));
+        }),
+  );
+}
 // Aviso solo para quien ganó un mes y aún no ha recogido el premio.
 function rkWon(r) {
   const w = r.won;
@@ -2835,7 +2842,7 @@ function rkMonth(r) {
       : m.prize
         ? L(`¡Vas con premio! Ahora: ${esc(m.prize)}.`, `You're in the prizes! Right now: ${esc(m.prize)}.`)
         : "";
-  return `<div class="rk-month"><p class="rk-left"><b>${L(`Quedan ${m.left} ${m.left === 1 ? "día" : "días"}`, `${m.left} ${m.left === 1 ? "day" : "days"} left`)}</b> · ${esc(m.announce || "")}</p><ul class="rk-prizes">${prizes}</ul>${msg ? `<p class="rk-need">${msg}</p>` : ""}<small>${L(`Mínimo ${nf(m.minPoints)} puntos en el mes. Si empatáis, gana quien llegó antes.`, `Minimum ${nf(m.minPoints)} points in the month. Ties go to whoever got there first.`)}</small></div>`;
+  return `<div class="rk-month"><p class="rk-left"><b>${L(`Quedan ${m.left} ${m.left === 1 ? "día" : "días"}`, `${m.left} ${m.left === 1 ? "day" : "days"} left`)}</b> · ${esc(m.announce || "")}</p><ul class="rk-prizes">${prizes}</ul>${msg ? `<p class="rk-need">${msg}</p>` : ""}<small>${L(`Cuentan citas, ropa, amigos y la bienvenida. Mínimo ${nf(m.minPoints)} puntos en el mes. Si empatáis, gana quien llegó antes.`, `Counts appointments, clothing, friends and the welcome gift. Minimum ${nf(m.minPoints)} points in the month. Ties go to whoever got there first.`)}</small></div>`;
 }
 function rkMe(r) {
   const friends = r.scope === "friends",
@@ -2859,8 +2866,9 @@ function rkMe(r) {
   }
   if (r.building) return `<div class="rk-me rk-off"><p>${L("Preparando el ranking…", "Getting the ranking ready…")}</p></div>`;
   if (!friends && r.hidden)
-    return `<div class="rk-me rk-off"><p>${L("No sales en el ranking de todo el Club. Tus amigos sí te ven.", "You're hidden from the whole-Club ranking. Your friends can still see you.")}</p><button type="button" class="btn secondary" id="rk-unhide">${L("Volver a salir", "Show me again")}</button></div>`;
+    return `<div class="rk-me rk-off"><p>${L("No sales en el ranking de todo el Club. Tus amigos sí te ven.", "You're hidden from the whole-Club ranking. Your friends can still see you.")}</p>${month ? "" : `<button type="button" class="btn secondary" id="rk-unhide">${L("Volver a salir", "Show me again")}</button>`}</div>`;
   if (month && r.listed) return `<div class="rk-me rk-off"><p>${L("Aún no tienes puntos este mes.", "No points yet this month.")}</p></div>${rkMonth(r)}`;
+  if (month) return rkMonth(r);
   return `<div class="rk-me rk-off"><p>${L("Aún no sales en el ranking. Apareces en cuanto sumes tus primeros puntos.", "You're not on the ranking yet. You'll appear once you earn your first points.")}</p></div>`;
 }
 // La cara de cada socio: su foto de perfil o su inicial, con la insignia de su liga.
@@ -2875,8 +2883,8 @@ const rkRow = (x, friends) => {
     <b class="rk-p">${nf(x.p)}</b></li>`;
 };
 // Pinta la lista y desliza cada fila desde donde estaba (FLIP).
-function rkList(r) {
-  const list = $("#rk-list"),
+function rkList(r, sel = "#rk-list") {
+  const list = $(sel),
     friends = r.scope === "friends";
   const before = new Map([...list.querySelectorAll(".rk-row")].map((el) => [el.dataset.k, { top: el.getBoundingClientRect().top, p: el.dataset.p }]));
   const rows = r.rows || [];

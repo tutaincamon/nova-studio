@@ -255,8 +255,8 @@ export const MEDALS = [
   { id: "year", group: "especiales", code: "ESP-1A", icon: "cake", name: "Aniversario", metric: "year", goal: 1, bonus: 300, desc: "Un año en el Club" },
 ];
 // Ranking del MES con premio. Se reinicia solo el día 1 de cada mes (zona BUSINESS.tz) y NO toca los
-// puntos totales ni la liga: los puntos del mes salen de las citas cobradas, la ropa y los amigos de ese mes
-// (con sus extras; no cuentan la bienvenida ni los bonus de medallas, que no tienen fecha de actividad).
+// puntos totales ni la liga: los puntos del mes salen de las citas cobradas, la ropa, los amigos y la bienvenida
+// de ese mes (con sus extras; no cuentan los bonus de medallas, que no tienen fecha de actividad).
 //   enabled    false = se apaga todo (el ranking de siempre sigue igual).
 //   prizes     premios del top: place 1..3 (puedes dejar solo 1 o 2). name, desc y valueEur (lo que vale, en €).
 //   minPoints  mínimo de puntos en el mes para optar al premio (si nadie llega, no hay ganadores).

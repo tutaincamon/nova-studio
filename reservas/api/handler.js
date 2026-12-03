@@ -415,12 +415,13 @@ async function clubOf(u) {
     (welcome?.counted ? welcome.pts : 0) +
     medalBonus;
   const spent = redemptions.filter((r) => r.status !== "canceled").reduce((a, r) => a + r.reward.cost, 0);
-  // Puntos por mes (ranking mensual): solo movimientos con fecha de actividad; sin bienvenida ni medallas. Siempre recalculable.
+  // Puntos por mes (ranking mensual): solo movimientos con fecha (citas, ropa, amigos y bienvenida, con su fecha de alta); sin medallas. Siempre recalculable.
   const dated = [
     ...done.map((b) => ({ when: b.date + " " + b.start, pts: pointsOf(b) })),
     ...purchases.map((p) => ({ when: `${p.date} ${String(p.created).slice(11, 16) || "00:00"}`, pts: p.points })),
     ...counted.map((f) => ({ when: f.date + " 23:59", pts: POINTS.perFriend })),
     ...(welcome?.counted ? [{ when: welcome.date + " 23:59", pts: welcome.pts }] : []),
+    ...(T.isDate(dayOf(u.created)) ? [{ when: String(u.created), pts: POINTS.welcome }] : []),
   ];
   return { metrics, medals, friends, welcome, earned, spent, balance: earned - spent, redemptions, byMonth: Mo.lastMonths(Mo.byMonth(dated)), moves: moves.slice(0, 40) };
 }
@@ -449,7 +450,7 @@ async function bookingsByIds2(prefix, ids) {
 // y no es del equipo. Las cuentas que crea el equipo al apuntar una cita no
 // salen hasta que su dueño entra. Sale el nombre o apodo que eligió el socio.
 const RANK_TOP = 50;
-const RANK_V = 6; // subir si cambia cómo se calcula: el ranking se rehace solo
+const RANK_V = 7; // subir si cambia cómo se calcula: el ranking se rehace solo
 const rankCfg = () => sha(JSON.stringify([RANK_V, POINTS, MEDALS.map((m) => [m.id, m.metric, m.goal, m.bonus])])).slice(0, 12);
 // Tal cual lo escribió el socio (su nombre o un apodo), hasta 20 letras.
 // Si pasa de 20, se corta en la última palabra entera.
