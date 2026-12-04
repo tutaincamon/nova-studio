@@ -25,3 +25,11 @@ Thumbs.db
 .DS_Store
 *.log
 _*.png
+
+# Cloudflare
+public/
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
