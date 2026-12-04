@@ -23,6 +23,15 @@ for (const nombre of readdirSync(raiz)) {
   n++;
 }
 // Redirección de vercel.json: /camisetas -> / (temporal, como en Vercel).
-writeFileSync(join(destino, "_redirects"), "/camisetas / 307\n");
+writeFileSync(
+  join(destino, "_redirects"),
+  [
+    "/camisetas / 307",
+    // Igual que cleanUrls + trailingSlash:false de Vercel, también cuando
+    // la página no existe (reservas no se publica; Vercel igual redirige).
+    "/reservas/index.html /reservas 308",
+    "/reservas/ /reservas 308",
+  ].join("\n") + "\n",
+);
 if (!existsSync(join(destino, "index.html"))) throw new Error("Falta index.html");
 console.log(`public/ listo: ${n} entradas`);

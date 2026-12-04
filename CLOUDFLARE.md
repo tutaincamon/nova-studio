@@ -4,7 +4,7 @@ Rama `cloudflare`. La web es la misma que en Vercel (commit de producción `49fa
 
 - `worker.js`: atiende solo `/api/*` y adapta cada petición al estilo `(req, res)` de Node que usan las funciones de `api/` (sin cambios).
 - `wrangler.jsonc`: Worker `nova-studio`, `nodejs_compat`, estáticos en `./public`, `run_worker_first: ["/api/*"]`.
-- `scripts/build-assets.mjs`: copia a `public/` lo que se publicaba en Vercel (respeta `.vercelignore`) y crea `_redirects` (`/camisetas` → `/`).
+- `scripts/build-assets.mjs`: copia a `public/` lo que se publicaba en Vercel (respeta `.vercelignore`) y crea `_redirects` (`/camisetas` → `/` con 307, y `/reservas/` y `/reservas/index.html` → `/reservas` con 308, como en Vercel).
 
 ## Comandos
 
