@@ -433,7 +433,8 @@ function pointsInfo(b) {
   // Una cita incluida en la membresía se cobra a 0 €, pero el socio sigue sumando puntos por el valor del servicio.
   // Sin cobro en caja, vale el precio guardado de la cita: servicio (con su rebaja) + extras.
   const stored = (b.service.price ?? SVCS.find((s) => s.id === b.service.id)?.price ?? 15) + (Number(b.extrasTotal) || 0);
-  const price = b.membership?.included ? (b.service.price ?? 15) : (b.pay?.amount ?? stored);
+  // Incluida: valor del servicio + extras (aunque el cobro registrado solo lleve los extras).
+  const price = b.membership?.included ? stored : (b.pay?.amount ?? stored);
   return Boost.bookingPoints(price, b.service.id, b.date, b.start);
 }
 const pointsOf = (b) => pointsInfo(b).pts;
@@ -5720,9 +5721,11 @@ async function clientStatsData(now) {
 const cents = (n) => Math.round(n * 100) / 100;
 // Lo que vale una cita para la caja y las ganancias: una incluida en la membresía no suma
 // (su dinero ya entró con la cuota mensual, que sale como línea propia).
-const svcPrice = (b) => (b.membership?.included ? 0 : bookPrice(b));
+// Los extras de una cita incluida SÍ cuentan (el socio los paga; el corte va incluido).
+const svcPrice = (b) => (b.membership?.included ? cents(Number(b.extrasTotal) || 0) : bookPrice(b));
 // Base de la comisión del barbero: el precio NORMAL del servicio, aunque el socio pague 0 € (corte incluido en la membresía).
-const commBase = (b) => (b.membership?.included ? bookPrice(b) : svcPrice(b));
+// Siempre servicio normal + extras.
+const commBase = (b) => bookPrice(b);
 // Lo mismo para un cobro de caja de una cita incluida: lo que valían sus servicios (guardado en `normal`; si falta, el precio del catálogo).
 const payNormal = (x) => cents(x.normal ?? x.items.reduce((a, it) => a + (Number(service(it.id)?.price ?? EXTRAS.find((e) => e.id === it.id)?.price) || 0), 0));
 
@@ -5781,7 +5784,7 @@ function progressOf({ list, pays }, from, to) {
     p.billed += svcPrice(b);
     if (b.membership?.included) {
       p.inclCuts++;
-      p.inclBase += commBase(b);
+      p.inclBase += commBase(b) - svcPrice(b); // solo lo que NO entra ya en «billed» (los extras sí)
     }
     p.services++;
     p._who.add(who(b));
@@ -5797,7 +5800,7 @@ function progressOf({ list, pays }, from, to) {
     p.billed += x.amount;
     if (x.included) {
       p.inclCuts++;
-      p.inclBase += payNormal(x);
+      p.inclBase += payNormal(x) - x.amount;
     }
     p.services++;
     p._who.add(who(x));
@@ -5859,11 +5862,14 @@ function readPay(body, included = false) {
   }
   if (!items.length) fail(400, "Elige el servicio que se ha hecho.");
   const normal = cents(items.reduce((a, it) => a + it.price, 0));
-  if (included) items.forEach((it) => (it.price = 0));
-  const amount = included ? 0 : Math.round(Number(String(body.amount ?? "").replace(",", ".")) * 100) / 100;
+  // Cita incluida en la membresía: el servicio va a 0 €, pero los extras SÍ se pagan (el corte va incluido, los extras no).
+  if (included) items.forEach((it) => !it.extra && (it.price = 0));
+  const extrasPaid = included ? cents(items.reduce((a, it) => a + it.price, 0)) : 0;
+  const pays = !included || extrasPaid > 0;
+  const amount = included ? extrasPaid : Math.round(Number(String(body.amount ?? "").replace(",", ".")) * 100) / 100;
   if (!included && !(amount > 0 && amount <= 1000)) fail(400, "Pon el importe cobrado, en euros.");
-  if (!included && !PAY_METHODS.some((m) => m.id === body.method)) fail(400, "Elige cómo ha pagado.");
-  return { provider: { id: p.id, name: p.name }, items, amount, method: included ? "membresia" : body.method, ...(included ? { included: true, normal } : {}), name: clean(body.name, 60) || "Cliente sin cita", booking: clean(body.booking, 20) };
+  if (pays && !PAY_METHODS.some((m) => m.id === body.method)) fail(400, "Elige cómo ha pagado.");
+  return { provider: { id: p.id, name: p.name }, items, amount, method: pays ? body.method : "membresia", ...(included ? { included: true, normal } : {}), name: clean(body.name, 60) || "Cliente sin cita", booking: clean(body.booking, 20) };
 }
 // Engancha el cobro a su cita: así la agenda la enseña como cobrada y el Club
 // da los puntos por lo que se pagó de verdad.

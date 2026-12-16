@@ -1610,17 +1610,21 @@ function bindCobroForm(root, r, x, done) {
     // Socio NOVA+ (−X % sobre todo) o precio rebajado de la reserva: no se suman, se pone el que más favorece al cliente.
     const useMember = !incl && !!cur?.disc && (b.full * (100 - cur.disc)) / 100 < b.total;
     const disc = useMember ? cur.disc : 0;
+    // Cita incluida: el servicio va a 0 €, pero los extras se cobran (el socio los paga).
+    const inclPay = incl && b.exTotal > 0;
     if (incl) {
-      amount.value = "0";
+      amount.value = String(b.exTotal).replace(".", ",");
       touched = false;
     } else if (!touched) amount.value = b.total ? String(Math.round(b.total * (100 - disc)) / 100).replace(".", ",") : "";
     amount.readOnly = incl;
-    f.querySelectorAll(".cb-pay").forEach((el) => (el.hidden = incl));
+    f.querySelectorAll(".cb-pay").forEach((el) => (el.hidden = incl && !inclPay));
     const n = parse(amount.value);
     const diff = Math.round((n - (b.total * (100 - disc)) / 100) * 100) / 100;
     if (incl) {
-      hint.textContent = "Incluida en la membresía NOVA+ del cliente: se cobra a 0 € y no suma como ingreso (ya pagó su cuota).";
-      go_.textContent = x ? "Guardar · incluida" : "Registrar · incluida";
+      hint.textContent = inclPay
+        ? `Incluida en la membresía NOVA+: el servicio va a 0 € y no suma como ingreso. Los extras (${b.ex.map((e) => e.name.toLowerCase()).join(", ")}) se cobran: ${euro(b.exTotal)}.`
+        : "Incluida en la membresía NOVA+ del cliente: se cobra a 0 € y no suma como ingreso (ya pagó su cuota).";
+      go_.textContent = (x ? "Guardar · incluida" : "Registrar · incluida") + (inclPay ? " · " + money(b.exTotal) : "");
       return;
     }
     hint.textContent = !b.s

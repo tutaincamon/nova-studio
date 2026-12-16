@@ -1403,10 +1403,11 @@ const pages = {
     // Extras elegidos y rebaja: solo se enseña; el servidor recalcula precio y duración al reservar.
     const exs = chosenExtras(s),
       exTotal = round2(exs.reduce((a, e) => a + e.price, 0)),
-      deal = draft.deal;
+      deal = draft.deal,
+      incl = memberIncl(s, draft.date);
     const summary =
-      `<div class="pick-summary">${face(p)}<div><strong>${esc(tx(s.name))} · ${deal ? `<s class="was">${euro(s.price)}</s> ${euro(deal.price)}` : euro(s.price)}</strong><span>${esc(p.name)} · ${esc(longDay(draft.date))} · ${esc(draft.start)}</span>${
-        exs.length ? `<span>+ ${esc(exs.map((e) => tx(e.name)).join(" + "))} (${euro(exTotal)}) · <b>${L("Total", "Total")} ${euro(round2((deal ? deal.price : s.price) + exTotal))}</b></span>` : ""
+      `<div class="pick-summary">${face(p)}<div><strong>${esc(tx(s.name))} · ${incl ? `<s class="was">${euro(s.price)}</s> ${L("incluido", "included")}` : deal ? `<s class="was">${euro(s.price)}</s> ${euro(deal.price)}` : euro(s.price)}</strong><span>${esc(p.name)} · ${esc(longDay(draft.date))} · ${esc(draft.start)}</span>${
+        exs.length ? `<span>+ ${esc(exs.map((e) => tx(e.name)).join(" + "))} (${euro(exTotal)}) · <b>${incl ? L("A pagar en el local", "To pay at the shop") + " " + euro(exTotal) : L("Total", "Total") + " " + euro(round2((deal ? deal.price : s.price) + exTotal))}</b></span>` : ""
       }${deal ? `<span class="deal-tag">${L(`Precio rebajado -${dealPct(deal)} %`, `Reduced price -${dealPct(deal)}%`)}</span>` : ""}</div></div>` +
       ptsHint() +
       memberHint(s, draft.date);
@@ -1547,7 +1548,7 @@ const pages = {
             <div><small>Día</small><strong>${esc(cap(fmtDay(b.date, { weekday: "short", day: "numeric", month: "short" })))}</strong></div>
             <div><small>Hora</small><strong>${esc(b.start)}</strong></div>
             <div><small>Servicio</small><strong>${esc(b.service.name)}${exNames.length ? `<span class="tix-extras"> + ${esc(exNames.join(" + "))}</span>` : ""}</strong></div>
-            <div><small>${b.membership ? L("Membresía", "Membership") : "Precio"}</small><strong>${b.membership ? L("Incluida", "Included") : b.discount ? `<s class="was">${euro(round2(b.basePrice + (b.extrasTotal || 0)))}</s> ${euro(b.price)}` : euro(b.price ?? b.service.price)}</strong></div>
+            <div><small>${b.membership ? L("Membresía", "Membership") : "Precio"}</small><strong>${b.membership ? (b.extrasTotal > 0 ? L(`Corte incluido + extras ${euro(b.extrasTotal)}`, `Cut included + extras ${euro(b.extrasTotal)}`) : L("Incluida", "Included")) : b.discount ? `<s class="was">${euro(round2(b.basePrice + (b.extrasTotal || 0)))}</s> ${euro(b.price)}` : euro(b.price ?? b.service.price)}</strong></div>
           </div>
           <div class="tix-cut" aria-hidden="true"></div>
           <div class="tix-foot"><span>Ref. <b>${esc(b.id)}</b></span><span class="tix-pts">+${pts} ${pts === 1 ? L("punto", "point") : L("puntos", "points")} ${L("al pagar", "when you pay")}</span></div>
@@ -1633,7 +1634,7 @@ const pages = {
     show(
       (tok ? "" : back("bookings", "Mis citas")) +
         heading(esc(tx(b.service.name)), `${esc(longDay(b.date))} · ${esc(b.start)}`) +
-        `<div class="pick-summary">${face(p)}<div><strong>${L("Con", "With")} ${esc(b.provider.name)}</strong><span>${bkMinutes(b)} min · ${b.membership?.included ? L("incluida en tu membresía", "included in your membership") : `${b.discount ? `<s class="was">${euro(round2(b.basePrice + (b.extrasTotal || 0)))}</s> ` : ""}${euro(bkPrice(b))} · ${L("pago en el local", "pay at the shop")}`}</span></div></div>` +
+        `<div class="pick-summary">${face(p)}<div><strong>${L("Con", "With")} ${esc(b.provider.name)}</strong><span>${bkMinutes(b)} min · ${b.membership?.included ? (b.extrasTotal > 0 ? L(`servicio incluido en tu membresía · extras ${euro(b.extrasTotal)} en el local`, `service included in your membership · extras ${euro(b.extrasTotal)} at the shop`) : L("incluida en tu membresía", "included in your membership")) : `${b.discount ? `<s class="was">${euro(round2(b.basePrice + (b.extrasTotal || 0)))}</s> ` : ""}${euro(bkPrice(b))} · ${L("pago en el local", "pay at the shop")}`}</span></div></div>` +
         `<div class="card"><dl class="detail-list">
           <div><dt>Estado</dt><dd>${b.status === "canceled" ? (b.late ? "Cancelada tarde" : "Cancelada") : b.attendance === "absent" ? "No vino" : r.past ? "Realizada" : "Confirmada"}</dd></div>
           <div><dt>Referencia</dt><dd>${esc(b.id)}</dd></div>
@@ -2199,7 +2200,7 @@ async function calendar({ backTo, backLabel }) {
     const deal = picked && !moving ? draft.deal : null;
     return (
       `<div class="xb-foot"><div class="continue-info"><span>${moving ? "Nueva hora" : "Tu cita"}</span><strong id="continue-when">${picked ? `${esc(shortDay(selectedDate))} · ${esc(draft.start)}` : "Elige una hora"}</strong>${
-        picked && !moving ? `<em class="xb-total">${L("Total", "Total")} ${deal ? `<s>${euro(round2(s.price + ex))}</s> ` : ""}<b>${euro(round2((deal ? deal.price : s.price) + ex))}</b></em>` : ""
+        picked && !moving && memberIncl(s, selectedDate) ? `<em class="xb-total">${L("Servicio incluido en tu membresía", "Service included in your membership")}${ex ? ` · ${L("extras", "extras")} <b>${euro(round2(ex))}</b>` : ""}</em>` : picked && !moving ? `<em class="xb-total">${L("Total", "Total")} ${deal ? `<s>${euro(round2(s.price + ex))}</s> ` : ""}<b>${euro(round2((deal ? deal.price : s.price) + ex))}</b></em>` : ""
       }</div><button type="button" class="btn" id="continue-btn" ${picked ? "" : "disabled"}>${moving ? "Cambiar" : "Continuar"}</button></div>`
     );
   };
@@ -2641,9 +2642,10 @@ const planPerks = (pl) =>
     pl.discountPct ? L(`${pl.discountPct} % de descuento en el resto de servicios y en la ropa`, `${pl.discountPct}% off other services and clothing`) : "",
   ].filter(Boolean);
 // Aviso al reservar: la cita sale incluida si el socio tiene cortes (el servidor decide).
+const memberIncl = (s, date) => !!(memb?.live && memb.plan?.services?.includes(s.id) && memb.left > 0 && date < memb.renews);
 function memberHint(s, date) {
   if (!memb?.live || !memb.plan?.services?.includes(s.id)) return "";
-  if (memb.left > 0 && date < memb.renews) return `<p class="mem-hint">${L(`Incluida en tu membresía ${esc(memb.plan.name)}: no pagas nada en el local. Te quedan ${memb.left} ${memb.left === 1 ? "corte" : "cortes"} este mes.`, `Included in your ${esc(memb.plan.name)} membership: nothing to pay at the shop. ${memb.left} ${memb.left === 1 ? "cut" : "cuts"} left this month.`)}</p>`;
+  if (memb.left > 0 && date < memb.renews) return `<p class="mem-hint">${L(`Incluida en tu membresía ${esc(memb.plan.name)}: el servicio no se paga en el local (los extras, si añades alguno, sí). Te quedan ${memb.left} ${memb.left === 1 ? "corte" : "cortes"} este mes.`, `Included in your ${esc(memb.plan.name)} membership: the service is not paid at the shop (extras, if you add any, are). ${memb.left} ${memb.left === 1 ? "cut" : "cuts"} left this month.`)}</p>`;
   if (date >= memb.renews && !memb.cancelAtPeriodEnd) return `<p class="mem-hint">${L("Cae en tu próximo mes de membresía: saldrá incluida si se renueva.", "It falls in your next membership month: it will be included if it renews.")}</p>`;
   return `<p class="mem-hint mem-hint-off">${L("Este mes ya has usado tus cortes incluidos: esta cita se paga en el local.", "You've used your included cuts this month: this one is paid at the shop.")}</p>`;
 }
