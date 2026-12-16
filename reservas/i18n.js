@@ -595,6 +595,15 @@ const EN = {
   "Token revocado. Ese asistente ya no puede reservar por ti.": "Token revoked. That assistant can no longer book for you.",
   "Ese token ya no existe.": "That token no longer exists.",
   "Asistente de IA": "AI assistant",
+  // ── Extras y precios rebajados ──
+  "Perfilado y arreglo de barba.": "Beard shaping and trim.",
+  "Cejas": "Eyebrows",
+  "Diseño / líneas": "Design / lines",
+  "Lavado": "Wash",
+  "Los extras no son válidos.": "The extras aren't valid.",
+  "Hay demasiados extras.": "There are too many extras.",
+  "Hay un extra que no existe.": "One of the extras doesn't exist.",
+  "Hay un extra repetido.": "One of the extras is repeated.",
 };
 
 // Frases que llegan del servidor con datos dentro.
@@ -609,6 +618,7 @@ const PATTERNS = [
   [/^(.+) · Premium$/, (m) => `${tx(m[1])} · Premium`],
   [/^(\d+) % en NOVA Supply$/, (m) => `${m[1]} % off NOVA Supply`],
   [/^Compras los drops (\d+) h antes$/, (m) => `You buy drops ${m[1]} h early`],
+  [/^«(.+)» ya va incluido en ese servicio\.$/, (m) => `“${tx(m[1])}” is already included in that service.`],
   [/^Canje: (.+)$/, (m) => `Redeemed: ${tx(m[1])}`],
 ];
 

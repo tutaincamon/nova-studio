@@ -6,6 +6,9 @@
 let agendaTimer = 0,
   agendaQuiet = false;
 // ── Equipo ─────────────────────────────────────────────────────────────────
+// Una cita con sus extras («Corte de pelo + Barba») y lo que vale: servicio (ya con su rebaja) + extras.
+const bkSvc = (b) => b.service.name + (b.extras?.length ? " + " + b.extras.map((e) => e.name).join(" + ") : "");
+const bkAmt = (b) => (Number(b.service.price) || 0) + (Number(b.extrasTotal) || 0);
 const canManage = (providerId) => !!staff && (staff.owner || staff.id === providerId);
 
 const monthLabel = (key) => cap(dayDate(key + "-01").toLocaleDateString("es-ES", { month: "long", year: "numeric" }));
@@ -304,8 +307,8 @@ function agGrid(cols, r, compact) {
       .map(({ b, s, e, lane, n }) => {
         const w = agWhen(b, r),
           tall = e - s >= 45;
-        return `<button type="button" data-date="${esc(b.date)}" data-end="${esc(b.end)}" class="ag-ev${b.kind === "block" ? " block" : ""}${w ? " " + w : ""}${b.attendance === "absent" ? " absent" : ""}" data-id="${esc(b.id)}" style="${agVars(b.provider.id)};top:calc(${H(s)} + 1px);height:calc(var(--hh) * ${(e - s) / 60} - 2px);left:calc(${(lane / n) * 100}% + 1px);width:calc(${100 / n}% - 3px)" title="${esc(`${b.start}–${b.end} · ${b.kind === "block" ? b.service.name : b.name + " · " + b.service.name} · ${first(b.provider.name)}`)}">
-            <b>${esc(agMark(b))}${b.kind === "block" ? esc(b.service.name || "Bloqueado") : esc(compact ? first(b.name) : b.name)}</b>${compact && !tall ? "" : `<span>${esc(b.start)}${tall ? "–" + esc(b.end) : ""}${b.kind === "block" || compact ? "" : " · " + esc(b.service.name)}</span>`}
+        return `<button type="button" data-date="${esc(b.date)}" data-end="${esc(b.end)}" class="ag-ev${b.kind === "block" ? " block" : ""}${w ? " " + w : ""}${b.attendance === "absent" ? " absent" : ""}" data-id="${esc(b.id)}" style="${agVars(b.provider.id)};top:calc(${H(s)} + 1px);height:calc(var(--hh) * ${(e - s) / 60} - 2px);left:calc(${(lane / n) * 100}% + 1px);width:calc(${100 / n}% - 3px)" title="${esc(`${b.start}–${b.end} · ${b.kind === "block" ? b.service.name : b.name + " · " + bkSvc(b)} · ${first(b.provider.name)}`)}">
+            <b>${esc(agMark(b))}${b.kind === "block" ? esc(b.service.name || "Bloqueado") : esc(compact ? first(b.name) : b.name)}</b>${compact && !tall ? "" : `<span>${esc(b.start)}${tall ? "–" + esc(b.end) : ""}${b.kind === "block" || compact ? "" : " · " + esc(bkSvc(b))}</span>`}
           </button>`;
       })
       .join("");
@@ -415,7 +418,7 @@ function agListView(r, shown) {
     .map((p) => {
       const list = r.bookings.filter((b) => b.provider.id === p.id);
       const live = list.filter((b) => b.status === "confirmed" && b.kind === "booking");
-      const total = live.reduce((a, b) => a + (b.service.price || 0), 0);
+      const total = live.reduce((a, b) => a + bkAmt(b), 0);
       const mine = canManage(p.id);
       const next = live.find((b) => hm(b.start) > nowM);
       const rows = [
@@ -425,7 +428,7 @@ function agListView(r, shown) {
             t: hm(b.start),
             html: `<button type="button" class="ag-item ${b.kind === "block" ? "block" : ""} ${b.status === "canceled" ? "canceled" : ""} ${b.attendance} ${w}" data-id="${esc(b.id)}" data-date="${esc(b.date)}" data-end="${esc(b.end)}">
                     <time>${esc(b.start)}<small>${esc(b.end)}</small></time>
-                    <div><strong>${b.kind === "block" ? "⛔ " + esc(b.service.name) : esc(b.name)}${b.strikes ? ` <em class="strike" title="Ha faltado ${b.strikes} ${b.strikes === 1 ? "vez" : "veces"}">⚠ ${b.strikes}</em>` : ""}${tagOf(b, w)}</strong><span>${b.kind === "block" ? "Bloqueado" : esc(b.service.name) + (b.phone ? " · " + esc(b.phone) : "")}</span></div>
+                    <div><strong>${b.kind === "block" ? "⛔ " + esc(b.service.name) : esc(b.name)}${b.strikes ? ` <em class="strike" title="Ha faltado ${b.strikes} ${b.strikes === 1 ? "vez" : "veces"}">⚠ ${b.strikes}</em>` : ""}${tagOf(b, w)}</strong><span>${b.kind === "block" ? "Bloqueado" : esc(bkSvc(b)) + (b.phone ? " · " + esc(b.phone) : "")}</span></div>
                     <span>${b.status === "canceled" ? (b.late ? "Cancelada tarde" : "Cancelada") : b.pay ? "✓ Cobrado" : b.attendance === "done" ? "✓ Vino" : b.attendance === "absent" ? "✗ No vino" : b.by === "staff" ? "Equipo" : "App"}</span>
                   </button>`,
           };
@@ -449,7 +452,7 @@ function cajaBookingSheet(b, r) {
   const state = b.kind === "block" ? "Hora bloqueada" : b.pay ? `✓ Cobrado · ${euro(b.pay.amount)}` : b.attendance === "done" ? "✓ Vino" : b.attendance === "absent" ? "✗ No vino" : agWhen(b, r) === "now" ? "Ahora en la silla" : agWhen(b, r) === "past" ? "Sin cobrar" : "Pendiente";
   const sh = sheet(
     `<p class="eyebrow">${esc(longDay(b.date))} · ${esc(b.start)}–${esc(b.end)}</p><h2>${b.kind === "block" ? esc(b.service.name || "Bloqueado") : esc(b.name)}</h2>
-    <div class="card"><dl class="detail-list">${b.kind === "block" ? "" : `<div><dt>Servicio</dt><dd>${esc(b.service.name)} · ${euro(b.service.price)}</dd></div>`}<div><dt>Barbero</dt><dd><span class="ag-chp" style="${agVars(b.provider.id)}"><i class="ag-sw" aria-hidden="true"></i>${esc(b.provider.name)}</span></dd></div><div><dt>Estado</dt><dd>${esc(state)}</dd></div></dl></div>` +
+    <div class="card"><dl class="detail-list">${b.kind === "block" ? "" : `<div><dt>Servicio</dt><dd>${esc(bkSvc(b))} · ${euro(bkAmt(b))}${b.discount ? ` <small>(rebajado −${euro(b.discount.amount)})</small>` : ""}${b.duration ? ` <small>· ${b.duration} min</small>` : ""}</dd></div>`}<div><dt>Barbero</dt><dd><span class="ag-chp" style="${agVars(b.provider.id)}"><i class="ag-sw" aria-hidden="true"></i>${esc(b.provider.name)}</span></dd></div><div><dt>Estado</dt><dd>${esc(state)}</dd></div></dl></div>` +
       (canPay ? `<button type="button" class="btn wide" id="cj-pay">Cobrar en caja</button>` : ""),
   );
   const pay = sh.el.querySelector("#cj-pay");
@@ -520,7 +523,7 @@ async function staffAgenda() {
   if (grid) {
     const ids = new Set(shown.map((p) => p.id));
     const list = r.bookings.filter((b) => b.kind === "booking" && ids.has(b.provider.id) && (view === "week" || b.date.slice(0, 7) === staffDay.slice(0, 7)));
-    const money_ = staff.caja ? 0 : list.filter((b) => canManage(b.provider.id)).reduce((a, b) => a + (b.service.price || 0), 0);
+    const money_ = staff.caja ? 0 : list.filter((b) => canManage(b.provider.id)).reduce((a, b) => a + bkAmt(b), 0);
     sum = `<p class="ag-sum">${list.length} ${list.length === 1 ? "cita" : "citas"} ${view === "week" ? "esta semana" : "este mes"}${money_ ? ` · ${euro(money_)}${staff.owner ? "" : " tuyos"}` : ""}</p>`;
   }
   const bar =
@@ -1595,29 +1598,38 @@ function bindCobroForm(root, r, x, done) {
   const base = () => {
     const s = svcById(val("service"));
     const ex = [...f.querySelectorAll("[name=extras]:checked")].map((i) => catalog.extras.find((e) => e.id === i.value)).filter(Boolean);
-    return { s, ex, total: (Number(s?.price) || 0) + ex.reduce((a, e) => a + e.price, 0) };
+    const exTotal = ex.reduce((a, e) => a + e.price, 0);
+    // La cita reservada con rebaja (franja floja o última hora) se precarga con ese precio del servicio.
+    const deal = cur && s && cur.service === s.id && cur.svcPrice != null && cur.svcPrice < s.price ? cur.svcPrice : null;
+    return { s, ex, deal, exTotal, total: (deal ?? (Number(s?.price) || 0)) + exTotal, full: (Number(s?.price) || 0) + exTotal };
   };
   let cur = null; // la cita elegida (con «incl» si va incluida en la membresía, o «disc» = % de descuento de socio)
   const refresh = () => {
     const b = base();
-    const incl = !!cur?.incl,
-      disc = !incl && cur?.disc ? cur.disc : 0;
+    const incl = !!cur?.incl;
+    // Socio NOVA+ (−X % sobre todo) o precio rebajado de la reserva: no se suman, se pone el que más favorece al cliente.
+    const useMember = !incl && !!cur?.disc && (b.full * (100 - cur.disc)) / 100 < b.total;
+    const disc = useMember ? cur.disc : 0;
+    // Cita incluida: el servicio va a 0 €, pero los extras se cobran (el socio los paga).
+    const inclPay = incl && b.exTotal > 0;
     if (incl) {
-      amount.value = "0";
+      amount.value = String(b.exTotal).replace(".", ",");
       touched = false;
     } else if (!touched) amount.value = b.total ? String(Math.round(b.total * (100 - disc)) / 100).replace(".", ",") : "";
     amount.readOnly = incl;
-    f.querySelectorAll(".cb-pay").forEach((el) => (el.hidden = incl));
+    f.querySelectorAll(".cb-pay").forEach((el) => (el.hidden = incl && !inclPay));
     const n = parse(amount.value);
     const diff = Math.round((n - (b.total * (100 - disc)) / 100) * 100) / 100;
     if (incl) {
-      hint.textContent = "Incluida en la membresía NOVA+ del cliente: se cobra a 0 € y no suma como ingreso (ya pagó su cuota).";
-      go_.textContent = x ? "Guardar · incluida" : "Registrar · incluida";
+      hint.textContent = inclPay
+        ? `Incluida en la membresía NOVA+: el servicio va a 0 € y no suma como ingreso. Los extras (${b.ex.map((e) => e.name.toLowerCase()).join(", ")}) se cobran: ${euro(b.exTotal)}.`
+        : "Incluida en la membresía NOVA+ del cliente: se cobra a 0 € y no suma como ingreso (ya pagó su cuota).";
+      go_.textContent = (x ? "Guardar · incluida" : "Registrar · incluida") + (inclPay ? " · " + money(b.exTotal) : "");
       return;
     }
     hint.textContent = !b.s
       ? "Elige el servicio."
-      : (disc ? `Socio NOVA+: −${disc} % aplicado. ` : "") + `${b.s.name} ${euro(b.s.price)}${b.ex.map((e) => ` + ${e.name.toLowerCase()} ${euro(e.price)}`).join("")}` +
+      : (disc ? `Socio NOVA+: −${disc} % aplicado. ` : "") + (b.deal != null && !disc ? "Reservada con precio rebajado. " : "") + `${b.s.name} ${b.deal != null && !disc ? euro(b.deal) : euro(b.s.price)}${b.ex.map((e) => ` + ${e.name.toLowerCase()} ${euro(e.price)}`).join("")}` +
         (n && diff ? ` · ${diff > 0 ? "+" : "−"}${money(Math.abs(diff))} a mano` : "") +
         (touched && diff ? "" : " · puedes cambiar el importe a mano");
     go_.textContent = (x ? "Guardar · " : "Cobrar ") + (n > 0 ? money(n) : "");
@@ -1637,7 +1649,8 @@ function bindCobroForm(root, r, x, done) {
       const radio = f.querySelector(`[name=service][value="${b.service}"]`);
       if (radio) radio.checked = true;
     }
-    if (!keepService) f.querySelectorAll("[name=extras]").forEach((i) => (i.checked = false));
+    // Los extras que el cliente pidió al reservar salen ya marcados.
+    if (!keepService) f.querySelectorAll("[name=extras]").forEach((i) => (i.checked = !!b?.extras?.includes(i.value)));
     [...root.querySelectorAll("#cb-clients .cb-chip")].forEach((c) => c.classList.toggle("on", c.dataset.id === (b?.id || "")));
     if (!keepService) touched = false;
     refresh();
@@ -1833,7 +1846,7 @@ function staffSheet(b) {
       (block
         ? `<p class="muted">Hora bloqueada para ${esc(b.provider.name)}.</p>`
         : (b.strikes ? `<p class="strike-warn">⚠ Este cliente ha faltado ${b.strikes} ${b.strikes === 1 ? "vez" : "veces"} sin avisar.</p>` : "") +
-          `<div class="card"><dl class="detail-list"><div><dt>Servicio</dt><dd>${esc(b.service.name)} · ${euro(b.service.price)}</dd></div><div><dt>Barbero</dt><dd>${esc(b.provider.name)}</dd></div><div><dt>Teléfono</dt><dd>${esc(b.phone || "—")}</dd></div><div><dt>Correo</dt><dd>${esc(b.email || "—")}</dd></div><div><dt>Reservada por</dt><dd>${b.by === "staff" ? "Equipo" : "App"}</dd></div></dl></div>`) +
+          `<div class="card"><dl class="detail-list"><div><dt>Servicio</dt><dd>${esc(bkSvc(b))} · ${euro(bkAmt(b))}${b.discount ? ` <small>(rebajado −${euro(b.discount.amount)})</small>` : ""}${b.duration ? ` <small>· ${b.duration} min</small>` : ""}</dd></div><div><dt>Barbero</dt><dd>${esc(b.provider.name)}</dd></div><div><dt>Teléfono</dt><dd>${esc(b.phone || "—")}</dd></div><div><dt>Correo</dt><dd>${esc(b.email || "—")}</dd></div><div><dt>Reservada por</dt><dd>${b.by === "staff" ? "Equipo" : "App"}</dd></div></dl></div>`) +
       (b.status !== "confirmed"
         ? b.late && mine
           ? `<p class="warning">La canceló el cliente con poca antelación${b.canceledAt ? " (" + esc(b.canceledAt.slice(11)) + " del " + esc(shortDate(b.canceledAt.slice(0, 10))) + ")" : ""}.</p>` + staffCharge(b)
@@ -2313,7 +2326,7 @@ const feeOf = (b) => {
   if (b.fee != null) return b.fee;
   const pct = b.late ? catalog.rules.lateFeePct : catalog.rules.noShowFeePct,
     fixed = Number(catalog.rules.noShowFeeEur) || 0;
-  return fixed > 0 && pct > 0 ? Math.max(0.5, fixed) : Math.round((Number(b.service.price) || 0) * pct) / 100;
+  return fixed > 0 && pct > 0 ? Math.max(0.5, fixed) : Math.round(bkAmt(b) * pct) / 100;
 };
 
 function staffCharge(b) {
@@ -3470,7 +3483,7 @@ const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
 
 async function staffTeam() {
   if (!staff.owner) return show(staffTop("ajustes") + `<p class="ag-free">Esto lo lleva el dueño.</p>`);
-  const [n, t] = await Promise.all([api("staff/rules"), api("staff/team")]);
+  const [n, t, pr] = await Promise.all([api("staff/rules"), api("staff/team"), api("staff/pricing")]);
   const hoursTxt = (p) => {
     const on = WEEK_ORDER.filter((d) => p.hours?.[d]?.length);
     if (!on.length) return "Sin horario";
@@ -3507,6 +3520,7 @@ async function staffTeam() {
         ${autoStatus(n)}
         <button class="btn wide" style="margin-top:14px" type="submit">Guardar normas</button>
       </form>
+      ${pricingBlock(pr.pricing)}
       <p class="section-label">Equipo</p>
       <div class="team-admin">${t.team
         .map(
@@ -3521,6 +3535,7 @@ async function staffTeam() {
   );
   bindBackup();
   demoBox();
+  bindPricing();
   onForm("norms", async (d) => {
     const on = (k) => d[k] === "on";
     await api("staff/rules", { ...d, reminders: on("reminders"), recurring: on("recurring"), remindSoon: on("remindSoon"), waitlist: on("waitlist"), dailyClose: on("dailyClose"), reviews: on("reviews") });
@@ -3531,6 +3546,61 @@ async function staffTeam() {
   });
   $("#w-new").onclick = () => workerSheet(null, t.services);
   $$("[data-w]").forEach((el) => (el.onclick = () => workerSheet(t.team.find((p) => p.id === el.dataset.w), t.services)));
+}
+
+// ── Precios rebajados (solo el dueño) ─────────────────────────────────────
+// Solo a la baja: franjas flojas y una rebaja de última hora. Apagado por defecto.
+// El servidor valida todo y vuelve a calcular el precio al reservar; aquí solo se edita.
+function priceSlotRow(sl) {
+  return `<div class="pr-slot card" style="padding:10px;margin-top:8px">
+    <div class="pr-days">${WEEK_ORDER.map((d) => `<label class="check" style="display:inline-flex;margin:0 10px 4px 0"><input type="checkbox" data-d="${d}" ${sl.days.includes(d) ? "checked" : ""}><span>${DAYS_ES[d].slice(0, 3)}</span></label>`).join("")}</div>
+    <div class="form-actions" style="margin-top:6px;align-items:center"><input type="time" step="900" data-from value="${esc(sl.from)}" aria-label="Desde"><span>–</span><input type="time" step="900" data-to value="${esc(sl.to)}" aria-label="Hasta"><button type="button" class="btn secondary" data-rm aria-label="Quitar franja">Quitar</button></div>
+  </div>`;
+}
+function pricingBlock(c) {
+  const typeSel = (name, v) => `<select name="${name}" aria-label="Tipo de rebaja"><option value="pct" ${v === "pct" ? "selected" : ""}>% del servicio</option><option value="eur" ${v === "eur" ? "selected" : ""}>€ menos</option></select>`;
+  return `<p class="section-label">Precios rebajados</p>
+    <form id="pricing" class="card norms" novalidate>
+      <label class="check" style="margin-top:0"><input type="checkbox" name="enabled" ${c.enabled ? "checked" : ""}><span><b>Activar precios rebajados</b>. Solo bajan: nunca suben del precio normal, ni bajan de la mitad. Los clientes ven el precio tachado y rebajado al elegir hora.</span></label>
+      <p class="section-label" style="margin-top:18px">Horas flojas</p>
+      <label class="check" style="margin-top:0"><input type="checkbox" name="offEnabled" ${c.offpeak.enabled ? "checked" : ""}><span>Rebajar en estas franjas</span></label>
+      <div class="form-actions" style="margin-top:8px">${typeSel("offType", c.offpeak.type)}<input name="offValue" inputmode="decimal" value="${esc(String(c.offpeak.value).replace(".", ","))}" aria-label="Valor de la rebaja" style="max-width:90px"></div>
+      <div id="pr-slots">${c.offpeak.slots.map(priceSlotRow).join("")}</div>
+      <button type="button" class="btn secondary" id="pr-add" style="margin-top:8px">+ Añadir franja</button>
+      <p class="section-label" style="margin-top:22px">Última hora</p>
+      <label class="check" style="margin-top:0"><input type="checkbox" name="lastEnabled" ${c.lastMinute.enabled ? "checked" : ""}><span>Rebajar si la cita empieza dentro de pocas horas (una sola rebaja, sin escalones)</span></label>
+      <label for="pr-hours">Horas antes de la cita (1 a 24)</label>
+      <div class="pct-field"><input id="pr-hours" name="lastHours" inputmode="numeric" value="${c.lastMinute.hoursBefore}"><span>h</span></div>
+      <div class="form-actions" style="margin-top:8px">${typeSel("lastType", c.lastMinute.type)}<input name="lastValue" inputmode="decimal" value="${esc(String(c.lastMinute.value).replace(".", ","))}" aria-label="Valor de la rebaja" style="max-width:90px"></div>
+      <p class="muted" style="font-size:13px;margin:12px 0 0">Si coinciden una franja floja y la última hora, se aplica solo la mayor (no se suman). La rebaja es del servicio: los extras (barba, cejas…) se cobran siempre a su precio. Máximo 50 % de descuento.</p>
+      <button class="btn wide" style="margin-top:14px" type="submit">Guardar precios rebajados</button>
+    </form>`;
+}
+function bindPricing() {
+  const f = document.getElementById("pricing");
+  if (!f) return;
+  const bindRm = () => f.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => b.closest(".pr-slot").remove()));
+  bindRm();
+  document.getElementById("pr-add").onclick = () => {
+    document.getElementById("pr-slots").insertAdjacentHTML("beforeend", priceSlotRow({ days: [2, 3, 4], from: "10:00", to: "13:00" }));
+    bindRm();
+  };
+  const num = (v) => Number(String(v ?? "").replace(",", "."));
+  onForm("pricing", async (d) => {
+    const slots = [...f.querySelectorAll(".pr-slot")].map((r) => ({
+      days: [...r.querySelectorAll("[data-d]:checked")].map((i) => Number(i.dataset.d)),
+      from: r.querySelector("[data-from]").value,
+      to: r.querySelector("[data-to]").value,
+    }));
+    const pricing = {
+      enabled: d.enabled === "on",
+      offpeak: { enabled: d.offEnabled === "on", type: d.offType, value: num(d.offValue), slots },
+      lastMinute: { enabled: d.lastEnabled === "on", hoursBefore: num(d.lastHours), type: d.lastType, value: num(d.lastValue) },
+    };
+    await api("staff/pricing", { pricing });
+    toast("Precios rebajados guardados.");
+    render();
+  });
 }
 
 function workerSheet(p, services) {
