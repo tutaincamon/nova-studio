@@ -80,6 +80,7 @@ export const SERVICES = [
     name: "Corte y barba",
     price: 19,
     duration: 30,
+    includesBeard: true, // ya lleva barba: no se ofrece el extra «Barba»
     icon: "beard",
     desc: "Tu corte más el diseño y perfilado de la barba, con limpieza del cuello.",
   },
@@ -125,14 +126,16 @@ export const PROVIDERS = [
 // ponga allí manda sobre esto, desde el mes que elija en adelante).
 export const COMMISSION = { ehedey: 40, noa: 40 };
 
-// Cobros en la caja del local. Los extras se suman al servicio al cobrar
-// (el cliente venía a cortarse y se hace también la barba). PENDIENTE de
-// cerrar precios con NOVA; el importe final siempre se puede tocar a mano.
+// Extras: se eligen al reservar (en la app) y también al cobrar en la caja del
+// local. Se suman al servicio. `minutes` = lo que alargan la cita (la agenda
+// y los huecos libres lo tienen en cuenta). PENDIENTE de cerrar precios y
+// minutos con Airam; el importe final del cobro siempre se puede tocar a mano.
+// `desc` es opcional (línea pequeña bajo el nombre al reservar).
 export const EXTRAS = [
-  { id: "barba", name: "Barba", price: 4 },
-  { id: "cejas", name: "Cejas", price: 3 },
-  { id: "diseno", name: "Diseño / líneas", price: 3 },
-  { id: "lavado", name: "Lavado", price: 3 },
+  { id: "barba", name: "Barba", price: 4, minutes: 10, desc: "Perfilado y arreglo de barba." }, // PENDIENTE de cerrar con Airam
+  { id: "cejas", name: "Cejas", price: 3, minutes: 0 }, // PENDIENTE de cerrar con Airam
+  { id: "diseno", name: "Diseño / líneas", price: 3, minutes: 5 }, // PENDIENTE de cerrar con Airam
+  { id: "lavado", name: "Lavado", price: 3, minutes: 5 }, // PENDIENTE de cerrar con Airam
 ];
 export const PAY_METHODS = [
   { id: "efectivo", name: "Efectivo" },

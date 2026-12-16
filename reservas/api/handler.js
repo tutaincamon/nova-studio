@@ -9,6 +9,8 @@ import * as Sup from "./_lib/supply.js";
 import * as Shop from "./_lib/shop.js";
 import { leaguePerks, leagueAt } from "./_lib/league.js";
 import * as Of from "./_lib/oferta.js";
+import * as Pricing from "./_lib/pricing.js";
+import { readExtras, extrasFor } from "./_lib/extras.js";
 import { accessPolicy, MAIL_NOT_READY } from "./_lib/access.js";
 import * as Tokens from "./_lib/assistant.js";
 import * as E from "./_lib/earnings.js";
@@ -429,7 +431,9 @@ async function clubOf(u) {
 // Lleva el extra de horas flojas y de servicio premium según la fecha/hora de la cita (POINTS.boost).
 function pointsInfo(b) {
   // Una cita incluida en la membresía se cobra a 0 €, pero el socio sigue sumando puntos por el valor del servicio.
-  const price = b.membership?.included ? (b.service.price ?? 15) : (b.pay?.amount ?? b.service.price ?? SVCS.find((s) => s.id === b.service.id)?.price ?? 15);
+  // Sin cobro en caja, vale el precio guardado de la cita: servicio (con su rebaja) + extras.
+  const stored = (b.service.price ?? SVCS.find((s) => s.id === b.service.id)?.price ?? 15) + (Number(b.extrasTotal) || 0);
+  const price = b.membership?.included ? (b.service.price ?? 15) : (b.pay?.amount ?? stored);
   return Boost.bookingPoints(price, b.service.id, b.date, b.start);
 }
 const pointsOf = (b) => pointsInfo(b).pts;
@@ -877,6 +881,8 @@ function noticeOut(n) {
 // Se carga al principio de cada petición (ver `handler`), así que provider()
 // y TEAM se pueden usar sin await en todo el archivo.
 let TEAM = PROVIDERS;
+// Precios rebajados (solo el dueño los edita; apagados por defecto). Ver _lib/pricing.js.
+let PRICING = Pricing.normalize(null);
 let NORMS = {
   cancelHours: RULES.cancelHours,
   lateFeePct: 100,
@@ -902,7 +908,8 @@ const WEEK = [0, 1, 2, 3, 4, 5, 6];
 const NORMS0 = NORMS;
 async function loadTeam() {
   // Equipo y normas en un solo viaje a la base de datos.
-  const [rawTeam, rawNorms, rawSvcs, rawPlans] = await cmd("MGET", "team", "norms", "services", "memplans");
+  const [rawTeam, rawNorms, rawSvcs, rawPlans, rawPricing] = await cmd("MGET", "team", "norms", "services", "memplans", "pricing");
+  PRICING = Pricing.normalize(rawPricing ? JSON.parse(rawPricing) : null);
   // Servicios: los edita el dueño (pestaña «Servicios»); la primera vez, los de config.js.
   let sv = rawSvcs ? JSON.parse(rawSvcs) : null;
   if (!Array.isArray(sv) || !sv.length) {
@@ -955,7 +962,7 @@ const feeFor = (b, kind) => {
   const pct = kind === "late" ? NORMS.lateFeePct : NORMS.noShowFeePct;
   const fixed = Number(NORMS.noShowFeeEur) || 0;
   if (fixed > 0 && pct > 0) return cents(Math.max(0.5, fixed));
-  return cents(((Number(b.service.price) || 0) * pct) / 100);
+  return cents((bookPrice(b) * pct) / 100);
 };
 const lateCancel = (b) => T.minutesUntil(b.date, b.start) < NORMS.cancelHours * 60;
 
@@ -1089,11 +1096,39 @@ function makeBooking(s, p, date, start, extra) {
     provider: { id: p.id, name: p.name },
     date,
     start,
-    end: T.toHHMM(T.toMin(start) + s.duration),
+    end: T.toHHMM(T.toMin(start) + (extra?.duration ?? s.duration)), // `duration` = servicio + minutos de extras
     status: "confirmed",
     attendance: "unmarked",
     created: T.nowLocal().stamp,
     ...extra,
+  };
+}
+
+// Minutos que ocupa una cita: servicio + extras (las antiguas no llevan `duration`).
+const bookMinutes = (b) => b.duration ?? b.service.duration;
+// Lo que vale una cita para el cliente: servicio (ya con rebaja) + extras.
+const bookPrice = (b) => cents((Number(b.service.price) || 0) + (Number(b.extrasTotal) || 0));
+
+// Precio y duración de una cita, calculados SOLO desde la config del servidor (el precio que
+// mande el cliente nunca cuenta). `base` = { price, duration } del servicio; `ex` = resultado de readExtras.
+// Decisión: la rebaja se aplica al precio del SERVICIO, no a los extras. No se acumula con la
+// membresía (una cita incluida no se rebaja) y entre franja floja y última hora gana la mayor.
+// Devuelve { s: servicio con el precio ya rebajado, extra: campos de la cita, minutes: duración total }.
+function priceFields(base, ex, date, start, included = false) {
+  const basePrice = Number(base.price) || 0;
+  const d = included ? null : Pricing.discountFor(PRICING, basePrice, date, start);
+  const servicePrice = d ? d.price : basePrice;
+  const duration = base.duration + ex.minutes;
+  return {
+    duration,
+    s: { ...base, price: servicePrice },
+    extra: {
+      duration,
+      basePrice,
+      price: cents(servicePrice + ex.total),
+      ...(d ? { discount: { kind: d.kind, amount: d.amount } } : {}),
+      ...(ex.list.length ? { extras: ex.list, extrasTotal: ex.total } : {}),
+    },
   };
 }
 
@@ -1275,6 +1310,9 @@ async function bookFor(user, body, { from, via, guest = false, base = "" } = {})
     fixed = anyone ? null : provider(body.provider);
   if (!anyone && (!fixed || fixed.active === false || !canDo(s, fixed))) fail(400, "Ese barbero no hace este servicio.");
   if (!T.isDate(body.date) || !T.isTime(body.start)) fail(400, "Elige día y hora.");
+  // Extras: del cliente solo llegan ids; precio y minutos salen de la config.
+  const ex = readExtras(body.extras, s);
+  if (ex.error) fail(400, ex.error);
   // Con sesión, la cita queda a nombre de esa cuenta (su nombre y su teléfono). Sin
   // sesión (solo la web): nombre y móvil, y se asocia a la cuenta que ya tenga ese
   // móvil o correo (el correo manda: nunca se fusionan dos cuentas).
@@ -1313,13 +1351,16 @@ async function bookFor(user, body, { from, via, guest = false, base = "" } = {})
     const sub = user ? await memberOf(email) : null;
     const horizon = Math.max(RULES.daysAhead, M.isLive(sub, now.date) ? sub.plan?.daysAhead || 0 : 0);
     const cover = M.coverage(sub, s.id, body.date, mine, now.date);
+    const pf = priceFields(s, ex, body.date, body.start, cover.included);
+    const sx = { ...s, duration: pf.duration }; // para los huecos cuenta la duración con extras
     const cands = [];
     for (const p of anyone ? shuffle(activeTeam().filter((p) => canDo(s, p))) : [fixed]) {
       const busy = await busyOf(p.id, monthOf(body.date));
-      if (freeTimes(p, s, body.date, busy, now, horizon).includes(body.start)) cands.push({ p, load: (busy[body.date] || []).reduce((a, [x, y]) => a + y - x, 0) });
+      if (freeTimes(p, sx, body.date, busy, now, horizon).includes(body.start)) cands.push({ p, load: (busy[body.date] || []).reduce((a, [x, y]) => a + y - x, 0) });
     }
     cands.sort((a, b) => a.load - b.load);
     const extra = {
+      ...pf.extra,
       email,
       name,
       phone,
@@ -1338,7 +1379,7 @@ async function bookFor(user, body, { from, via, guest = false, base = "" } = {})
     let b = null;
     try {
       for (const { p } of cands) {
-        const x = makeBooking(s, p, body.date, body.start, extra);
+        const x = makeBooking(pf.s, p, body.date, body.start, extra);
         try {
           await place(x);
           b = x;
@@ -1353,7 +1394,7 @@ async function bookFor(user, body, { from, via, guest = false, base = "" } = {})
     }
     if (!b) {
       if (merch) await Shop.cancel(merch.id, { by: "auto", reason: "No se pudo guardar la cita." }).catch(() => {});
-      fail(409, "Esa hora ya no está libre. Mira estas otras:", { alternatives: await alternativesFor(s, fixed, body.date, body.start) });
+      fail(409, "Esa hora ya no está libre. Mira estas otras:", { alternatives: await alternativesFor(sx, fixed, body.date, body.start) });
     }
     if (merch) merch = await Shop.attachBooking(merch, b.id).catch(() => merch);
     const p = provider(b.provider.id);
@@ -1459,7 +1500,17 @@ async function moveFor(b, body, { staff = false, host = "" } = {}) {
   if (!T.isDate(body.date) || !T.isTime(body.start)) fail(400, "Elige día y hora.");
   const busy = await busyOf(p.id, monthOf(body.date), b.id);
   const sub = await memberOf(b.email);
-  if (!freeTimes(p, s, body.date, busy, T.nowLocal(), horizonOf(sub), staff).includes(body.start))
+  // Se conservan los extras y su duración; el precio del servicio se recalcula SIEMPRE para la hora nueva
+  // (sin rebaja vuelve al precio base; con rebaja se aplica la vigente).
+  // Las citas anteriores o apuntadas por el equipo (sin `basePrice`) conservan su precio.
+  const pf = priceFields(
+    { ...b.service, price: b.basePrice ?? b.service.price },
+    { list: b.extras || [], total: b.extrasTotal || 0, minutes: bookMinutes(b) - b.service.duration },
+    body.date,
+    body.start,
+    !!b.membership?.included,
+  );
+  if (!freeTimes(p, { ...s, duration: pf.duration }, body.date, busy, T.nowLocal(), horizonOf(sub), staff).includes(body.start))
     fail(409, "Esa hora ya no está libre. Elige otra, por favor.");
   // Una cita incluida en la membresía solo se mueve a un día donde siga cubierta (mismo periodo con cortes libres).
   if (b.membership?.included && !staff) {
@@ -1467,7 +1518,11 @@ async function moveFor(b, body, { staff = false, host = "" } = {}) {
     if (!M.coverage(sub, s.id, body.date, mine, T.nowLocal().date, b.id).included)
       fail(400, "Ese día queda fuera de tu periodo de membresía o sin cortes libres. Elige un día dentro de tu mes o cancela esta cita.");
   }
-  const moved = { ...b, date: body.date, start: body.start, end: T.toHHMM(T.toMin(body.start) + b.service.duration) };
+  const { discount: _old, ...keep } = b;
+  const moved =
+    b.basePrice == null
+      ? { ...b, date: body.date, start: body.start, end: T.toHHMM(T.toMin(body.start) + pf.duration) }
+      : { ...keep, ...pf.extra, service: pf.s, date: body.date, start: body.start, end: T.toHHMM(T.toMin(body.start) + pf.duration) };
   if (b.membership?.included) {
     const w = M.windowFor(sub, body.date);
     if (w) moved.membership = { ...b.membership, from: w.start, to: w.end };
@@ -1561,20 +1616,24 @@ async function makeSeries(first, s, p, repeat, maxTimes, extra, staffMade = fals
   const now = T.nowLocal();
   const made = [first.id],
     skipped = [];
+  const dur = bookMinutes(first);
   await setJSON("bk:" + first.id, { ...first, series: id });
   for (let i = 1; i < n; i++) {
     const date = T.addDays(first.date, 7 * every * i);
     const busy = await busyOf(p.id, monthOf(date));
     let ok;
     if (staffMade) {
-      const [x, y] = [T.toMin(first.start), T.toMin(first.start) + s.duration];
+      const [x, y] = [T.toMin(first.start), T.toMin(first.start) + dur];
       ok = (p.hours?.[T.weekday(date)] || []).length > 0 && !(busy[date] || []).some(([a, b]) => x < b && y > a);
-    } else ok = freeTimes(p, s, date, busy, now, 7 * every * n + 7).includes(first.start);
+    } else ok = freeTimes(p, { ...s, duration: dur }, date, busy, now, 7 * every * n + 7).includes(first.start);
     if (!ok) {
       skipped.push(date);
       continue;
     }
-    const b = makeBooking(s, p, date, first.start, { ...extra, series: id });
+    // Cada cita de la serie recalcula su rebaja según su día y hora (los extras se repiten).
+    // (las citas apuntadas por el equipo no llevan `basePrice`: se quedan con el precio del catálogo).
+    const pf = first.basePrice == null ? null : priceFields({ ...s, price: first.basePrice }, { list: first.extras || [], total: first.extrasTotal || 0, minutes: dur - s.duration }, date, first.start, !!extra.membership?.included);
+    const b = makeBooking(pf ? pf.s : s, p, date, first.start, { ...extra, ...(pf ? pf.extra : {}), series: id });
     try {
       await place(b);
       made.push(b.id);
@@ -2992,11 +3051,15 @@ const routes = {
   // `full`: días de trabajo sin horas libres, donde se puede pedir aviso.
   "GET avail": async ({ req, q }) => {
     const staff = q.get("staff") === "1" && !!(await staffOf(req));
-    const s = service(q.get("service")),
+    const s0 = service(q.get("service")),
       pid = q.get("provider"),
       month = q.get("month") || "";
-    const team = teamFor(s, pid);
-    if (!s || s.consult || s.active === false || !team.length || !/^\d{4}-\d{2}$/.test(month)) fail(400, "Petición incorrecta.");
+    const team = teamFor(s0, pid);
+    if (!s0 || s0.consult || s0.active === false || !team.length || !/^\d{4}-\d{2}$/.test(month)) fail(400, "Petición incorrecta.");
+    // `extras=barba,cejas`: los huecos cuentan con los minutos que alargan la cita.
+    const ex = readExtras((q.get("extras") || "").split(",").filter(Boolean), s0);
+    if (ex.error) fail(400, ex.error);
+    const s = { ...s0, duration: s0.duration + ex.minutes };
     const now = T.nowLocal(),
       horizon = horizonOf(await memberOf((await currentUser(req))?.email)),
       busies = await Promise.all(team.map((p) => busyOf(p.id, month))),
@@ -3018,7 +3081,16 @@ const routes = {
         if (i.mult > 1) (boost[date] ||= {})[t] = { m: i.mult, pts: i.pts, label: i.tags[0] };
       }
     const bp = Boost.bookingPoints(s.price || 0, s.id, "", "");
-    return { days, full, boost, base: bp.pts, baseLabel: bp.tags.join(" · ") };
+    // Precios rebajados: `deals[fecha][hora]` = { kind, price, base } solo en las horas con rebaja (config del dueño;
+    // la config en sí no se publica). El servidor lo vuelve a calcular al reservar.
+    const deals = {};
+    if (PRICING.enabled && s.price > 0)
+      for (const [date, times] of Object.entries(days))
+        for (const t of times) {
+          const d = Pricing.discountFor(PRICING, s.price, date, t);
+          if (d) (deals[date] ||= {})[t] = { kind: d.kind, price: d.price, base: s.price, amount: d.amount };
+        }
+    return { days, full, boost, deals, base: bp.pts, baseLabel: bp.tags.join(" · "), duration: s.duration };
   },
 
   // El móvil manda una clave nueva con cada intento de reserva. Si se corta la
@@ -4387,7 +4459,7 @@ const routes = {
       const block = b.kind === "block";
       const desc = block
         ? "Hora bloqueada"
-        : [b.service.name + (b.service.price ? ` · ${b.service.price} €` : ""), b.phone && "Tel. " + b.phone, b.email, b.attendance === "absent" && "NO VINO", "Ref. " + b.id].filter(Boolean).join("\n");
+        : [b.service.name + (b.extras?.length ? " + " + b.extras.map((e) => e.name).join(" + ") : "") + (bookPrice(b) ? ` · ${bookPrice(b)} €` : ""), b.phone && "Tel. " + b.phone, b.email, b.attendance === "absent" && "NO VINO", "Ref. " + b.id].filter(Boolean).join("\n");
       lines.push(
         "BEGIN:VEVENT",
         `UID:${b.id}@nova-reservas`,
@@ -5412,6 +5484,26 @@ const routes = {
     return { ok: true, ...NORMS, ...norms };
   },
 
+  // ── Precios rebajados (solo el dueño) ───────────────────────────────────
+  "GET staff/pricing": async ({ req }) => {
+    const me = await needStaff(req);
+    if (!me.owner) fail(403, "Los precios los lleva el dueño.");
+    return { pricing: PRICING };
+  },
+  "POST staff/pricing": async ({ req, body }) => {
+    const me = await needStaff(req);
+    if (!me.owner) fail(403, "Los precios los lleva el dueño.");
+    let cfg;
+    try {
+      cfg = Pricing.validate(body?.pricing ?? body);
+    } catch (e) {
+      fail(400, e.message);
+    }
+    await setJSON("pricing", cfg);
+    PRICING = cfg;
+    return { ok: true, pricing: cfg };
+  },
+
   // ── Equipo (solo el dueño) ──────────────────────────────────────────────
   "GET staff/team": async ({ req }) => {
     const me = await needStaff(req);
@@ -5584,7 +5676,7 @@ async function resumenDelMes(month) {
     const o = all.find((x) => x.status !== "canceled" && !taker.has(x.id) && x.id !== c.id && x.date === c.date && x.provider.id === c.provider.id && x.start < c.end && c.start < x.end && String(x.created || "") > c.canceledAt);
     if (!o) continue;
     taker.add(o.id);
-    list.push({ id: c.id, date: c.date, start: c.start, provider: c.provider.name, service: c.service.name, price: cents(Number(c.service.price) || 0), takenBy: o.id });
+    list.push({ id: c.id, date: c.date, start: c.start, provider: c.provider.name, service: c.service.name, price: bookPrice(c), takenBy: o.id });
   }
   const recovered = { canceled: canceled.length, count: list.length, income: cents(list.reduce((a, x) => a + x.price, 0)), list };
 
@@ -5622,9 +5714,9 @@ async function clientStatsData(now) {
 const cents = (n) => Math.round(n * 100) / 100;
 // Lo que vale una cita para la caja y las ganancias: una incluida en la membresía no suma
 // (su dinero ya entró con la cuota mensual, que sale como línea propia).
-const svcPrice = (b) => (b.membership?.included ? 0 : Number(b.service.price) || 0);
+const svcPrice = (b) => (b.membership?.included ? 0 : bookPrice(b));
 // Base de la comisión del barbero: el precio NORMAL del servicio, aunque el socio pague 0 € (corte incluido en la membresía).
-const commBase = (b) => (b.membership?.included ? Number(b.service.price) || 0 : svcPrice(b));
+const commBase = (b) => (b.membership?.included ? bookPrice(b) : svcPrice(b));
 // Lo mismo para un cobro de caja de una cita incluida: lo que valían sus servicios (guardado en `normal`; si falta, el precio del catálogo).
 const payNormal = (x) => cents(x.normal ?? x.items.reduce((a, it) => a + (Number(service(it.id)?.price ?? EXTRAS.find((e) => e.id === it.id)?.price) || 0), 0));
 

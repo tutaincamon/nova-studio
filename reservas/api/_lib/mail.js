@@ -62,10 +62,14 @@ export const codeMail = (to, code) =>
      <p style="margin:14px 0 0;color:#64645e;font-size:13px">Si no lo has pedido tú, ignora este correo.</p>`,
   );
 
-export const bookingLines = (b, when) =>
-  `<p style="margin:0 0 6px"><b>${esc(b.service.name)}</b> con ${esc(b.provider.name)}</p>
+export const bookingLines = (b, when) => {
+  const extras = (b.extras || []).map((e) => e.name);
+  const total = Math.round(((Number(b.service.price) || 0) + (Number(b.extrasTotal) || 0)) * 100) / 100;
+  const off = b.discount && b.basePrice > b.service.price ? `<s>${esc(b.basePrice + " €")}</s> ` : "";
+  return `<p style="margin:0 0 6px"><b>${esc(b.service.name)}</b>${extras.length ? " + " + esc(extras.join(" + ")) : ""} con ${esc(b.provider.name)}</p>
    <p style="margin:0 0 6px">${esc(when)} · ${esc(b.start)}</p>
-   <p style="margin:0">${b.service.price ? esc(b.service.price + " €") + " · " : ""}Pago en el local</p>`;
+   <p style="margin:0">${total ? off + esc(total + " €") + " · " : ""}Pago en el local</p>`;
+};
 
 // ── SMS y WhatsApp al cliente: HUECO PREPARADO, sin proveedor ───────────────
 // `notifyCustomer` (handler.js) ya los llama con el móvil del cliente y el texto.
