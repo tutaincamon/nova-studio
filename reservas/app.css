@@ -2245,3 +2245,51 @@ main:has(.ag-wide) { max-width: 1180px; }
 .cs-card { display: block; margin-bottom: 8px; color: var(--ink); text-decoration: none; }
 .cs-card .tr-item-top b { white-space: nowrap; }
 .caja-rows b small { display: block; }
+
+/* Día y hora: primero el día (fila deslizable), luego las horas de ese día; extras y «Continuar» en la barra de abajo */
+.dstrip-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0 8px; }
+.more-dates { display: inline-flex; align-items: center; gap: 6px; background: none; border: 1px solid var(--ink); color: var(--ink); font: inherit; font-size: 12px; font-weight: 700; padding: 6px 10px; border-radius: 0; cursor: pointer; }
+.more-dates svg { width: 14px; height: 14px; }
+.more-dates[aria-expanded="true"] { background: var(--ink); color: var(--bg); }
+.dstrip { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x proximity; padding: 2px 2px 10px; margin: 0 -2px 6px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.dstrip::-webkit-scrollbar { display: none; }
+.dchip { flex: 0 0 auto; min-width: 64px; min-height: 68px; display: grid; justify-items: center; align-content: center; gap: 2px; padding: 6px 8px; background: var(--bg); color: var(--ink); border: 1px solid var(--ink); border-radius: 0; font: inherit; cursor: pointer; scroll-snap-align: start; }
+.dchip small { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.dchip strong { font-size: 20px; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.dchip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-top: 2px; }
+.dchip .dot.lvl-mid { background: #ff9500; }
+.dchip .dot.lvl-low { background: #ff3b30; }
+.dchip .dot.none { background: #c9c9ce; }
+.dchip.full strong { color: #8e8e93; text-decoration: line-through; text-decoration-thickness: 1px; }
+.dchip.active { background: var(--ink); color: var(--bg); }
+.dchip.active small { color: var(--accent); }
+.dchip.active strong { color: var(--bg); }
+#cal-wrap { margin: 4px 0 14px; }
+#cal-wrap[hidden], .continue-bar[hidden] { display: none; }
+#times-wrap .times { margin-top: 4px; }
+.time-pill.deal { display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; }
+.time-pill .pill-deal { font-size: 10px; font-weight: 700; color: #1f7a3a; }
+.time-pill.selected .pill-deal, .time-pill:hover .pill-deal { color: #9be7b0; }
+.deal-note { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+s.was { color: var(--muted); font-weight: 400; }
+.deal-tag { color: #1f7a3a; font-weight: 700; }
+.xb-extras { background: var(--bg); border: 1px solid var(--ink); padding: 12px 14px 4px; margin: 16px 0 0; }
+.xb-extras .xb-row:last-child { border-bottom: 0; }
+.xb-title { margin: 0 0 2px; font-size: 11px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #8e8e93; }
+.xb-title small { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.xb-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+.xb-name { flex: 1; display: grid; gap: 1px; min-width: 0; }
+.xb-name b { font-size: 14px; font-weight: 600; }
+.xb-name small { font-size: 11px; color: var(--muted); }
+.xb-price { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.xb-keep { margin: 0; font-size: 12px; color: var(--muted); }
+.xb-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.continue-bar .xb-foot .btn { flex: 0 0 auto; min-width: 130px; border-radius: 0; }
+.xb-total { font-style: normal; font-size: 12px; color: var(--muted); }
+.xb-total b { color: var(--ink); font-size: 14px; }
+.tix-extras { font-weight: 500; color: var(--muted); }
+.supply-line { margin: 18px 0 0; text-align: center; font-size: 13px; color: var(--muted); }
+.supply-line a { color: inherit; font-weight: 600; text-decoration: underline; }
+.pr-slot .form-actions { flex-wrap: wrap; gap: 8px; }
+.pr-slot input[type="time"] { flex: 1 1 110px; min-width: 0; }
+.pr-slot [data-rm] { flex: 0 0 auto; }

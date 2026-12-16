@@ -170,6 +170,13 @@ test("pantallas del cliente sin errores de render", async (t) => {
     }
     await visit("#profile", "profile");
     for (const h of ["productos", "supply", "formacion", "login", "servicios"]) await visit("#" + h, h);
+    // Día y hora: primero el día (fila de días abiertos) y solo las horas del día elegido, con extras debajo.
+    await visit("#reservar/corte/airam", "reservar/corte/airam", (txt) => assert.match(txt, /d[ií]a y hora/i, "debe ser la pantalla «Día y hora»"));
+    const chips = await evalJs(`document.querySelectorAll('.dchip').length`);
+    assert.ok(chips > 0 && chips <= 14, "la fila de días debe tener entre 1 y 14 días: " + chips);
+    assert.equal(await evalJs(`!!document.querySelector('.dchip.active')`), true, "debe haber un día preseleccionado");
+    assert.equal(await evalJs(`document.querySelectorAll('[data-extra]').length`), 4, "los 4 extras, apagados por defecto");
+    assert.equal(await evalJs(`document.querySelectorAll('[data-extra]:checked').length`), 0, "extras apagados");
     assert.deepEqual(problems, [], "errores de página acumulados");
     ws.close();
   } finally {

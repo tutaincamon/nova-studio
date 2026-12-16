@@ -1274,6 +1274,10 @@ const manageView = (b) => ({
   end: b.end,
   status: b.status,
   attendance: b.attendance,
+  ...(b.duration ? { duration: b.duration } : {}),
+  ...(b.basePrice != null ? { basePrice: b.basePrice } : {}),
+  ...(b.extras?.length ? { extras: b.extras, extrasTotal: b.extrasTotal } : {}),
+  ...(b.discount ? { discount: b.discount } : {}),
   ...(b.late ? { late: true } : {}),
   ...(b.waived ? { waived: true } : {}),
   ...(b.series ? { series: true } : {}),
@@ -1426,7 +1430,7 @@ async function bookFor(user, body, { from, via, guest = false, base = "" } = {})
       }),
       notifySalon(b, "Nueva cita"),
     ]);
-    return { out: { id: b.id, series, manage, provider: { id: b.provider.id, name: b.provider.name }, ...(merch ? { merch: Shop.viewFor(merch) } : {}), ...(b.membership ? { membership: { included: true, plan: b.membership.planName, left: cover.left - 1 } } : {}) }, booking: b };
+    return { out: { id: b.id, series, manage, end: b.end, duration: bookMinutes(b), price: bookPrice(b), basePrice: b.basePrice, extras: b.extras || [], extrasTotal: b.extrasTotal || 0, ...(b.discount ? { discount: b.discount } : {}), provider: { id: b.provider.id, name: b.provider.name }, ...(merch ? { merch: Shop.viewFor(merch) } : {}), ...(b.membership ? { membership: { included: true, plan: b.membership.planName, left: cover.left - 1 } } : {}) }, booking: b };
   } finally {
     await cmd("DEL", "booking:" + email);
   }
@@ -4910,6 +4914,8 @@ const routes = {
       start: b.start,
       end: b.end,
       service: b.service.id,
+      svcPrice: b.service.price, // precio del servicio ya con su rebaja (si la lleva)
+      ...(b.extras?.length ? { extras: b.extras.map((e) => e.id) } : {}),
       ...(b.membership?.included ? { incl: true } : {}),
       ...(M.isLive(subs.get(b.email), date) && subs.get(b.email).plan?.discountPct ? { disc: subs.get(b.email).plan.discountPct } : {}),
     }));

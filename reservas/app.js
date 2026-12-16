@@ -143,6 +143,7 @@ let catalog = null,
   calMonth = "",
   selectedDate = "",
   dayPicked = false,
+  calOpen = false,
   lastBooked = null,
   renderId = 0,
   lastPage = "",
@@ -260,13 +261,15 @@ async function refreshMe() {
 // con la app abierta mucho rato no se enseñan horas que ya se ha llevado otro.
 // `days.full` (no sale al recorrer el objeto): días completos donde pedir aviso.
 // El equipo ve también los días de antes de la fecha de apertura (paso desde Booksy).
-function getAvail(service, provider, month) {
-  const k = `${service}|${provider}|${month}|${staff ? 1 : 0}`,
+function getAvail(service, provider, month, extras = []) {
+  const ex = [...extras].sort().join(","),
+    k = `${service}|${provider}|${month}|${staff ? 1 : 0}|${ex}`,
     hit = availCache.get(k);
   if (!hit || Date.now() - hit.at > 60000) {
-    const p = api(`avail?service=${encodeURIComponent(service)}&provider=${encodeURIComponent(provider)}&month=${month}${staff ? "&staff=1" : ""}`).then((r) =>
+    const p = api(`avail?service=${encodeURIComponent(service)}&provider=${encodeURIComponent(provider)}&month=${month}${staff ? "&staff=1" : ""}${ex ? "&extras=" + encodeURIComponent(ex) : ""}`).then((r) =>
       // `boost` y `base`: puntos extra por hora (×2 en horas flojas) y puntos de una hora normal.
-      Object.defineProperties(r.days, { full: { value: new Set(r.full || []) }, boost: { value: r.boost || {} }, base: { value: r.base || 0 }, baseLabel: { value: r.baseLabel || "" } }),
+      // `deals`: horas con precio rebajado ({ fecha: { hora: { kind, price, base, amount } } }).
+      Object.defineProperties(r.days, { full: { value: new Set(r.full || []) }, boost: { value: r.boost || {} }, deals: { value: r.deals || {} }, base: { value: r.base || 0 }, baseLabel: { value: r.baseLabel || "" } }),
     );
     p.catch(() => availCache.delete(k));
     availCache.set(k, { p, at: Date.now() });
@@ -416,10 +419,10 @@ function nextApptCard(b) {
     <div class="na-top"><span class="na-live"><i></i>Reserva activa</span><span class="na-when">${esc(untilLabel(b.date))}</span></div>
     <div class="na-main">
       <div class="na-date"><small>${esc(fmtDay(b.date, { weekday: "short" }))}</small><strong>${dayDate(b.date).getDate()}</strong><small>${esc(fmtDay(b.date, { month: "short" }))}</small></div>
-      <div class="na-info"><strong class="na-time">${esc(b.start)}</strong><span>${esc(b.service.name)}</span><span>${L("con", "with")} ${esc(first(b.provider.name))}</span></div>
+      <div class="na-info"><strong class="na-time">${esc(b.start)}</strong><span>${esc(bkTitle(b))}</span><span>${L("con", "with")} ${esc(first(b.provider.name))}</span></div>
       ${face(p, "na-face")}
     </div>
-    <div class="na-foot"><span>${L("Pago en el local", "Pay at the shop")}${b.service.price ? ` · ${euro(b.service.price)}` : ""}</span><b>Ver mi cita ›</b></div>
+    <div class="na-foot"><span>${L("Pago en el local", "Pay at the shop")}${bkPrice(b) ? ` · ${euro(bkPrice(b))}` : ""}</span><b>Ver mi cita ›</b></div>
   </a>`;
 }
 
@@ -736,7 +739,7 @@ function bookingCard(b, now) {
     kind = canceled || past ? "is-past" : "is-active";
   return `<a class="appt ${kind}" href="#booking/${esc(b.id)}">
     <span class="appt-date"><small>${esc(fmtDay(b.date, { month: "short" }))}</small><strong>${dayDate(b.date).getDate()}</strong><small>${esc(fmtDay(b.date, { weekday: "short" }))}</small></span>
-    <span class="appt-body"><strong>${esc(b.service.name)}</strong><span>${esc(b.start)} · ${esc(b.provider.name)}</span><span class="appt-chips"><span class="appt-state ${state[1]}">${state[0]}</span>${b.membership?.included ? `<span class="appt-state st-mem">NOVA+</span>` : ""}</span></span>
+    <span class="appt-body"><strong>${esc(bkTitle(b))}</strong><span>${esc(b.start)} · ${esc(b.provider.name)}${b.membership?.included || !bkPrice(b) ? "" : ` · ${euro(bkPrice(b))}`}</span><span class="appt-chips"><span class="appt-state ${state[1]}">${state[0]}</span>${b.membership?.included ? `<span class="appt-state st-mem">NOVA+</span>` : ""}</span></span>
   </a>`;
 }
 // Botón de calendario: en iPhone/Mac abre el calendario del sistema (.ics);
@@ -1386,7 +1389,8 @@ const pages = {
 
   async move([id, tok]) {
     const { booking: b } = await api(tok ? `cita/${id}/${tok}` : "bookings/" + id);
-    draft = { service: b.service.id, provider: b.provider.id, moving: b.id, ...(tok ? { magic: tok } : {}) };
+    // Se cambia la hora, no el pedido: los extras de la cita (y sus minutos) cuentan para los huecos.
+    draft = { service: b.service.id, provider: b.provider.id, moving: b.id, extras: (b.extras || []).map((e) => e.id), ...(tok ? { magic: tok } : {}) };
     if (!calMonth) calMonth = monthKey(salonDate());
     const panel = !tok && staff && staffMove === b.id;
     await calendar({ backTo: panel ? "equipo" : tok ? `cita/${b.id}/${tok}` : `booking/${b.id}`, backLabel: panel ? "Volver a la agenda" : "Volver a la cita" });
@@ -1396,7 +1400,16 @@ const pages = {
     if (!draft.start || !draft.date) return go("home");
     const s = svcById(draft.service),
       p = provById(draft.provider);
-    const summary = `<div class="pick-summary">${face(p)}<div><strong>${esc(tx(s.name))} · ${euro(s.price)}</strong><span>${esc(p.name)} · ${esc(longDay(draft.date))} · ${esc(draft.start)}</span></div></div>` + ptsHint() + memberHint(s, draft.date);
+    // Extras elegidos y rebaja: solo se enseña; el servidor recalcula precio y duración al reservar.
+    const exs = chosenExtras(s),
+      exTotal = round2(exs.reduce((a, e) => a + e.price, 0)),
+      deal = draft.deal;
+    const summary =
+      `<div class="pick-summary">${face(p)}<div><strong>${esc(tx(s.name))} · ${deal ? `<s class="was">${euro(s.price)}</s> ${euro(deal.price)}` : euro(s.price)}</strong><span>${esc(p.name)} · ${esc(longDay(draft.date))} · ${esc(draft.start)}</span>${
+        exs.length ? `<span>+ ${esc(exs.map((e) => tx(e.name)).join(" + "))} (${euro(exTotal)}) · <b>${L("Total", "Total")} ${euro(round2((deal ? deal.price : s.price) + exTotal))}</b></span>` : ""
+      }${deal ? `<span class="deal-tag">${L(`Precio rebajado -${dealPct(deal)} %`, `Reduced price -${dealPct(deal)}%`)}</span>` : ""}</div></div>` +
+      ptsHint() +
+      memberHint(s, draft.date);
     // Sin cuenta: nombre y móvil, nada más (ver guestDetails).
     if (!user) return guestDetails(s, p, summary);
     // Con cuenta pero sin nombre: se pide aquí mismo y se vuelve para confirmar con un toque.
@@ -1481,7 +1494,7 @@ const pages = {
       const book = async () => {
         for (let i = 0; ; i++) {
           try {
-            return await api("book", { service: draft.service, provider: draft.provider, date: draft.date, start: draft.start, terms: true, repeat, key: draft.key, ...(merch.length ? { merch } : {}) }, { timeout: 20000 });
+            return await api("book", { service: draft.service, provider: draft.provider, date: draft.date, start: draft.start, terms: true, repeat, key: draft.key, extras: chosenExtras(s).map((e) => e.id), ...(merch.length ? { merch } : {}) }, { timeout: 20000 });
           } catch (err) {
             if (!(err.network || err.data?.pending) || i >= 3) throw err;
             if (!i) toast("La conexión va lenta. Seguimos intentándolo…");
@@ -1510,7 +1523,7 @@ const pages = {
         return pickAlternative(err.data.alternatives);
       }
       availCache.clear();
-      lastBooked = { id: r.id, membership: r.membership, service: s, provider: (r.provider && provById(r.provider.id)) || r.provider || p, date: draft.date, start: draft.start, series: r.series, merch: r.merch };
+      lastBooked = { id: r.id, membership: r.membership, service: s, provider: (r.provider && provById(r.provider.id)) || r.provider || p, date: draft.date, start: draft.start, end: r.end, price: r.price, basePrice: r.basePrice, discount: r.discount, extras: r.extras, extrasTotal: r.extrasTotal, duration: r.duration, series: r.series, merch: r.merch };
       draft = {};
       saveDraft();
       go("booked");
@@ -1520,7 +1533,8 @@ const pages = {
   async booked() {
     if (!lastBooked) return go(user ? "bookings" : "home");
     const b = lastBooked,
-      pts = svcPoints(svcById(b.service.id) || b.service);
+      pts = b.price != null ? Math.round(b.price * catalog.points.perEuro) : svcPoints(svcById(b.service.id) || b.service),
+      exNames = (b.extras || []).map((e) => tx(e.name));
     show(
       `<div class="booked-hero">
         <svg class="booked-check" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="24"/><path d="m15 27 7 7 15-16"/></svg>
@@ -1532,8 +1546,8 @@ const pages = {
           <div class="tix-grid">
             <div><small>Día</small><strong>${esc(cap(fmtDay(b.date, { weekday: "short", day: "numeric", month: "short" })))}</strong></div>
             <div><small>Hora</small><strong>${esc(b.start)}</strong></div>
-            <div><small>Servicio</small><strong>${esc(b.service.name)}</strong></div>
-            <div><small>${b.membership ? L("Membresía", "Membership") : "Precio"}</small><strong>${b.membership ? L("Incluida", "Included") : euro(b.service.price)}</strong></div>
+            <div><small>Servicio</small><strong>${esc(b.service.name)}${exNames.length ? `<span class="tix-extras"> + ${esc(exNames.join(" + "))}</span>` : ""}</strong></div>
+            <div><small>${b.membership ? L("Membresía", "Membership") : "Precio"}</small><strong>${b.membership ? L("Incluida", "Included") : b.discount ? `<s class="was">${euro(round2(b.basePrice + (b.extrasTotal || 0)))}</s> ${euro(b.price)}` : euro(b.price ?? b.service.price)}</strong></div>
           </div>
           <div class="tix-cut" aria-hidden="true"></div>
           <div class="tix-foot"><span>Ref. <b>${esc(b.id)}</b></span><span class="tix-pts">+${pts} ${pts === 1 ? L("punto", "point") : L("puntos", "points")} ${L("al pagar", "when you pay")}</span></div>
@@ -1555,12 +1569,14 @@ const pages = {
           ? `<div class="card series-note"><strong>${L("NOVA Supply: lo recoges en tu cita", "NOVA Supply: pick it up at your visit")}</strong><span>${b.merch.items.map((l) => `${esc(l.nombre)} · ${esc(l.talla)}${l.cantidad > 1 ? " × " + l.cantidad : ""}`).join(" · ")}</span><span>${L(`Total ${euro(b.merch.total)}, se paga en el local.`, `Total ${euro(b.merch.total)}, paid at the studio.`)}</span></div>`
           : "") +
         (b.contact ? `<p class="muted booked-mail">${L(`Te hemos escrito a ${esc(b.contact)} con los detalles.`, `We've emailed the details to ${esc(b.contact)}.`)}</p>` : "") +
-        calButtons({ ...b, end: addMin(b.start, b.service.duration) }) +
+        calButtons({ ...b, end: b.end || addMin(b.start, b.duration || b.service.duration) }) +
         `<a class="btn wide secondary" style="margin-top:10px" href="${esc(catalog.business.maps)}" target="_blank" rel="noopener">${svg(ICONS.pin)} ${L("Cómo llegar", "Get directions")}</a>` +
         `<a class="btn wide" style="margin-top:10px" href="${!user && b.manage ? `#cita/${esc(b.id)}/${esc(b.manage.token)}` : `#booking/${esc(b.id)}`}">${L("Cancelar o cambiar la cita", "Cancel or change the booking")}</a>` +
         (!user && b.manage
           ? `<button type="button" class="btn wide secondary" id="copy-manage" style="margin-top:10px">${L("Copiar el enlace de mi cita", "Copy my booking link")}</button><p class="muted">${L("Guarda ese enlace: con él cambias o cancelas la cita sin cuenta ni contraseña.", "Keep that link: you can change or cancel the booking with it, no account or password needed.")}</p>`
-          : ""),
+          : "") +
+        // Ropa: nada se mete en la reserva; solo un aviso discreto que lleva a la sección de NOVA Supply.
+        `<p class="supply-line">${L(`¿Ya tienes lo nuevo de <a href="#supply">${esc(catalog.shop.name)}</a>?`, `Got the latest from <a href="#supply">${esc(catalog.shop.name)}</a> yet?`)}</p>`,
     );
     $("#copy-manage")?.addEventListener("click", async () => {
       try {
@@ -1617,10 +1633,12 @@ const pages = {
     show(
       (tok ? "" : back("bookings", "Mis citas")) +
         heading(esc(tx(b.service.name)), `${esc(longDay(b.date))} · ${esc(b.start)}`) +
-        `<div class="pick-summary">${face(p)}<div><strong>${L("Con", "With")} ${esc(b.provider.name)}</strong><span>${b.service.duration} min · ${b.membership?.included ? L("incluida en tu membresía", "included in your membership") : `${euro(b.service.price)} · ${L("pago en el local", "pay at the shop")}`}</span></div></div>` +
+        `<div class="pick-summary">${face(p)}<div><strong>${L("Con", "With")} ${esc(b.provider.name)}</strong><span>${bkMinutes(b)} min · ${b.membership?.included ? L("incluida en tu membresía", "included in your membership") : `${b.discount ? `<s class="was">${euro(round2(b.basePrice + (b.extrasTotal || 0)))}</s> ` : ""}${euro(bkPrice(b))} · ${L("pago en el local", "pay at the shop")}`}</span></div></div>` +
         `<div class="card"><dl class="detail-list">
           <div><dt>Estado</dt><dd>${b.status === "canceled" ? (b.late ? "Cancelada tarde" : "Cancelada") : b.attendance === "absent" ? "No vino" : r.past ? "Realizada" : "Confirmada"}</dd></div>
           <div><dt>Referencia</dt><dd>${esc(b.id)}</dd></div>
+          ${b.extras?.length ? `<div><dt>Extras</dt><dd>${b.extras.map((e) => `${esc(tx(e.name))} (+${euro(e.price)})`).join(", ")}</dd></div>` : ""}
+          ${b.discount ? `<div><dt>${L("Precio rebajado", "Reduced price")}</dt><dd>-${euro(b.discount.amount)}</dd></div>` : ""}
           <div><dt>Dónde</dt><dd>${esc(catalog.business.street)}</dd></div>
           ${b.guarantee && active ? `<div><dt>Garantía</dt><dd>${esc(cardLabel(b.guarantee))}</dd></div>` : ""}
         </dl></div>` +
@@ -2009,194 +2027,305 @@ function pickAlternative(list) {
 }
 
 // ── Calendario (reservar y cambiar de hora) ────────────────────────────────
+// Se elige primero el DÍA: una fila deslizable con los próximos días abiertos (sin los cerrados) y, debajo,
+// el calendario del mes («Más fechas») para fechas lejanas. Solo salen las horas del día elegido.
+// En la barra de abajo van los extras (opcionales, apagados) y «Tu cita» con el botón Continuar.
+const hasBeard = (s) => !!s && (s.includesBeard === true || /barba/i.test(`${s.id} ${s.name}`));
+const extrasFor = (s) => (catalog.extras || []).filter((e) => !(e.id === "barba" && hasBeard(s)));
+const chosenExtras = (s) => extrasFor(s).filter((e) => (draft.extras || []).includes(e.id));
+const round2 = (n) => Math.round(n * 100) / 100;
+// Precio y título de una cita ya guardada: servicio (con su rebaja) + extras.
+const bkPrice = (b) => round2((Number(b.service.price) || 0) + (Number(b.extrasTotal) || 0));
+const bkTitle = (b) => tx(b.service.name) + (b.extras?.length ? " + " + b.extras.map((e) => tx(e.name)).join(" + ") : "");
+const bkMinutes = (b) => b.duration ?? b.service.duration;
+// Precio con la rebaja (si la hay) y los extras elegidos. La rebaja es solo del servicio, no de los extras.
+// El servidor lo recalcula al reservar: esto es solo lo que se enseña.
+const dealPct = (d) => Math.max(1, Math.round((d.amount / d.base) * 100));
+const DAYS_SHOWN = 14;
+const addIso = (iso, n) => {
+  const d = dayDate(iso);
+  d.setDate(d.getDate() + n);
+  return isoDay(d);
+};
+
 async function calendar({ backTo, backLabel }) {
   const s = svcById(draft.service),
     p = provById(draft.provider);
   if (!s || !p) return go("home");
+  const moving = !!draft.moving,
+    canExtras = !moving && !staff && extrasFor(s).length > 0;
+  // Los extras elegidos solo valen si ese servicio los admite (p. ej. «corte y barba» no lleva «Barba»).
+  if (!moving) draft.extras = chosenExtras(s).map((e) => e.id);
+  else draft.extras = (draft.extras || []).filter((id) => (catalog.extras || []).some((e) => e.id === id));
   // Paso desde Booksy: el cliente reserva aquí solo desde `openFrom`; el calendario empieza en ese mes.
   const openFrom = !staff && catalog.rules.openFrom,
-    thisMonth = openFrom ? openFrom.slice(0, 7) : monthKey(salonDate());
+    today = isoDay(salonDate()),
+    startDay = openFrom && openFrom > today ? openFrom : today,
+    thisMonth = startDay.slice(0, 7);
   if (!calMonth || calMonth < thisMonth) calMonth = thisMonth;
-  let avail = await getAvail(s.id, p.id, calMonth);
+  if (selectedDate && selectedDate < startDay) (selectedDate = ""), (dayPicked = false);
+
+  // Horas libres por mes, con la duración de los extras ya contada.
+  const months = {};
+  const loadMonth = async (m) => (months[m] = await getAvail(s.id, p.id, m, draft.extras || []).catch(() => months[m] || {}));
+  const stripEnd = addIso(startDay, 24);
+  const load = () => Promise.all([...new Set([startDay.slice(0, 7), stripEnd.slice(0, 7), calMonth, selectedDate.slice(0, 7)].filter(Boolean))].map(loadMonth));
+  await load();
+  getAvail(s.id, p.id, shiftMonth(calMonth, 1), draft.extras || []).catch(() => {});
+  const timesOf = (d) => months[d.slice(0, 7)]?.[d] || [];
+  const isFull = (d) => !moving && !timesOf(d).length && !!months[d.slice(0, 7)]?.full?.has(d);
+
+  // Próximos días abiertos (los cerrados no salen). Un día completo sí: se puede pedir aviso.
+  const stripDays = () => {
+    const out = [];
+    for (let d = startDay; d <= stripEnd && out.length < DAYS_SHOWN; d = addIso(d, 1)) if (timesOf(d).length || isFull(d)) out.push(d);
+    return out;
+  };
   const firstOpen = (a) => Object.keys(a).sort().find((d) => a[d].length);
-  // Si este mes ya no tiene horas, se pasa solo al siguiente.
-  if (!dayPicked && !firstOpen(avail) && calMonth === thisMonth) {
-    calMonth = shiftMonth(calMonth, 1);
-    avail = await getAvail(s.id, p.id, calMonth);
-  }
-  if (!selectedDate.startsWith(calMonth) || (!dayPicked && !avail[selectedDate]?.length)) selectedDate = firstOpen(avail) || "";
-  getAvail(s.id, p.id, shiftMonth(calMonth, 1)).catch(() => {});
+  // Por defecto: el primer día con horas libres.
+  const pickDefault = () => {
+    const first = stripDays().find((d) => timesOf(d).length);
+    if (first) return first;
+    return firstOpen(months[calMonth] || {}) || "";
+  };
+  if (!selectedDate || (!dayPicked && !timesOf(selectedDate).length)) selectedDate = pickDefault();
+  if (!dayPicked && selectedDate && selectedDate.slice(0, 7) !== calMonth) (calMonth = selectedDate.slice(0, 7)), await load();
+  // Una fecha lejana (enlace de «hueco», calendario) deja el calendario abierto.
+  calOpen = calOpen || (dayPicked && !!selectedDate && !stripDays().includes(selectedDate));
 
-  // Hoy y mañana primero: un toque en la hora y se pasa a los datos. El calendario queda en «Otros días».
-  const quick = !draft.moving && !staff && !openFrom;
-  let quickHtml = "";
-  if (quick) {
-    const d0 = salonDate(),
-      d1 = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + 1),
-      days = [isoDay(d0), isoDay(d1)],
-      avs = await Promise.all(days.map((d) => getAvail(s.id, p.id, d.slice(0, 7)).catch(() => ({}))));
-    quickHtml =
-      `<div class="quick-days">` +
-      days
-        .map((d, i) => {
-          const ts = avs[i][d] || [];
-          return `<section class="quick-day"><h2 class="times-title">${i ? L("Mañana", "Tomorrow") : L("Hoy", "Today")} <small>${esc(shortDay(d))}</small></h2>${
-            ts.length
-              ? `<div class="time-grid">${ts.map((t) => `<button type="button" class="time-pill" data-qdate="${d}" data-qtime="${t}">${t}</button>`).join("")}</div>`
-              : `<p class="quick-empty">${L("Sin horas libres: el salón está cerrado o completo ese día.", "No free times: the shop is closed or fully booked that day.")}</p>`
-          }</section>`;
-        })
-        .join("") +
-      `</div><p class="section-label">${L("Otros días", "Other days")}</p>`;
-    // Con hoy y mañana a la vista, no se marca ningún otro día hasta que se toque uno.
-    if (!dayPicked && days.includes(selectedDate)) selectedDate = "";
-  }
-
-  const [cy, cm] = calMonth.split("-").map(Number),
-    lead = (new Date(cy, cm - 1, 1).getDay() + 6) % 7,
-    total = new Date(cy, cm, 0).getDate(),
-    todayIso = isoDay(salonDate()),
-    times = avail[selectedDate] || [],
-    morning = times.filter((t) => t < "14:00"),
-    afternoon = times.filter((t) => t >= "14:00"),
-    pill = (t) => {
-      const bo = avail.boost?.[selectedDate]?.[t];
-      return `<button type="button" class="time-pill${bo ? " boosted" : ""}" data-time="${t}"${bo ? ` data-pts="${bo.pts}" data-m="${bo.m}"` : ""}>${t}${bo ? `<small class="pill-boost">×${bo.m} ${L("puntos", "points")}</small>` : ""}</button>`;
-    },
-    monthName = cap(new Date(cy, cm - 1, 1).toLocaleDateString(LOC(), { month: "long" })) + " " + cy;
   // Punto de disponibilidad: verde = mucha, naranja = media, rojo = pocas.
   // Se compara con el día más libre del mes (un día sin reservas).
-  // Días completos (solo al reservar, no al cambiar de hora): se pueden tocar para pedir aviso.
-  const full = !draft.moving && avail.full ? avail.full : new Set();
-  const fullDay = Math.max(1, ...Object.values(avail).map((a) => a.length)),
-    level = (n) =>
-      n <= 2 || n / fullDay <= 0.25
-        ? ["low", L(", quedan pocas horas", ", only a few times left")]
-        : n / fullDay <= 0.6
-          ? ["mid", L(", disponibilidad media", ", some availability")]
-          : ["", ""];
-  let cells = "";
-  for (let i = 0; i < lead; i++) cells += `<span class="cal-cell blank" aria-hidden="true"></span>`;
-  for (let d = 1; d <= total; d++) {
-    const iso = `${calMonth}-${pad(d)}`,
-      n = (avail[iso] || []).length,
-      open = n > 0,
-      isFull = !open && full.has(iso),
-      [lv, lvLabel] = open ? level(n) : ["", ""];
-    cells += `<button type="button" class="cal-cell${open ? " open" : ""}${isFull ? " full" : ""}${lv ? " lvl-" + lv : ""}${iso === selectedDate ? " selected" : ""}${iso === todayIso ? " today" : ""}" data-day="${iso}" ${open || isFull ? "" : "disabled"} aria-pressed="${iso === selectedDate}" aria-label="${esc(longDay(iso))}${open ? lvLabel : isFull ? L(", completo: puedes pedir aviso", ", fully booked: you can ask to be notified") : L(", sin horas", ", no times")}">${d}</button>`;
-  }
-  const maxMonth = shiftMonth(monthKey(salonDate()), Math.ceil(Math.max(catalog.rules.daysAhead, memb?.live ? memb.daysAhead : 0) / 30));
+  const fullDay = () => Math.max(1, ...Object.values(months).flatMap((m) => Object.values(m).map((a) => a.length)));
+  const level = (n) =>
+    n <= 2 || n / fullDay() <= 0.25
+      ? ["low", L(", quedan pocas horas", ", only a few times left")]
+      : n / fullDay() <= 0.6
+        ? ["mid", L(", disponibilidad media", ", some availability")]
+        : ["", ""];
+  const dayName = (d) => (d === today ? L("Hoy", "Today") : d === addIso(today, 1) ? L("Mañana", "Tomorrow") : cap(fmtDay(d, { weekday: "short" })));
+
+  const stripHtml = () =>
+    stripDays()
+      .map((d) => {
+        const n = timesOf(d).length,
+          full = !n,
+          [lv, lvLabel] = n ? level(n) : ["", ""];
+        return `<button type="button" class="dchip${d === selectedDate ? " active" : ""}${full ? " full" : ""}" data-sday="${d}" aria-pressed="${d === selectedDate}" aria-label="${esc(longDay(d))}${n ? lvLabel : L(", completo: puedes pedir aviso", ", fully booked: you can ask to be notified")}"><small>${esc(dayName(d))}</small><strong>${dayDate(d).getDate()}</strong><i class="dot${lv ? " lvl-" + lv : ""}${full ? " none" : ""}" aria-hidden="true"></i></button>`;
+      })
+      .join("");
+
+  const calHtml = () => {
+    const avail = months[calMonth] || {},
+      full = !moving && avail.full ? avail.full : new Set(),
+      [cy, cm] = calMonth.split("-").map(Number),
+      lead = (new Date(cy, cm - 1, 1).getDay() + 6) % 7,
+      total = new Date(cy, cm, 0).getDate(),
+      monthName = cap(new Date(cy, cm - 1, 1).toLocaleDateString(LOC(), { month: "long" })) + " " + cy,
+      maxMonth = shiftMonth(monthKey(salonDate()), Math.ceil(Math.max(catalog.rules.daysAhead, memb?.live ? memb.daysAhead : 0) / 30));
+    let cells = "";
+    for (let i = 0; i < lead; i++) cells += `<span class="cal-cell blank" aria-hidden="true"></span>`;
+    for (let d = 1; d <= total; d++) {
+      const iso = `${calMonth}-${pad(d)}`,
+        n = (avail[iso] || []).length,
+        open = n > 0,
+        fullDayCell = !open && full.has(iso),
+        [lv, lvLabel] = open ? level(n) : ["", ""];
+      cells += `<button type="button" class="cal-cell${open ? " open" : ""}${fullDayCell ? " full" : ""}${lv ? " lvl-" + lv : ""}${iso === selectedDate ? " selected" : ""}${iso === today ? " today" : ""}" data-day="${iso}" ${open || fullDayCell ? "" : "disabled"} aria-pressed="${iso === selectedDate}" aria-label="${esc(longDay(iso))}${open ? lvLabel : fullDayCell ? L(", completo: puedes pedir aviso", ", fully booked: you can ask to be notified") : L(", sin horas", ", no times")}">${d}</button>`;
+    }
+    return `<div class="cal-card"><div class="cal-head"><button type="button" class="cal-nav" id="prev-month" aria-label="Mes anterior" ${calMonth <= thisMonth ? "disabled" : ""}>‹</button><strong>${monthName}</strong><button type="button" class="cal-nav" id="next-month" aria-label="Mes siguiente" ${calMonth >= maxMonth ? "disabled" : ""}>›</button></div><div class="cal-week">${L("LMXJVSD", "MTWTFSS")
+      .split("")
+      .map((c) => `<span>${c}</span>`)
+      .join("")}</div><div class="cal-grid">${cells}</div><div class="cal-legend"><span><i></i>Muchas horas</span><span><i class="mid"></i>Algunas horas</span><span><i class="low"></i>Pocas horas</span></div></div>`;
+  };
+
+  const timesHtml = () => {
+    if (!selectedDate) return `<p class="empty">${L("No quedan horas libres en estos días. Prueba otro mes en «Más fechas».", "No free times in these days. Try another month in “More dates”.")}</p>`;
+    const times = timesOf(selectedDate),
+      av = months[selectedDate.slice(0, 7)] || {},
+      morning = times.filter((t) => t < "14:00"),
+      afternoon = times.filter((t) => t >= "14:00"),
+      pill = (t) => {
+        const bo = av.boost?.[selectedDate]?.[t],
+          dl = av.deals?.[selectedDate]?.[t];
+        return `<button type="button" class="time-pill${bo ? " boosted" : ""}${dl ? " deal" : ""}" data-time="${t}"${bo ? ` data-pts="${bo.pts}" data-m="${bo.m}"` : ""}${dl ? ` data-deal="${dl.price}" data-base="${dl.base}" data-kind="${dl.kind}" data-amount="${dl.amount}"` : ""}>${t}${dl ? `<small class="pill-deal">-${dealPct(dl)} %</small>` : ""}${bo ? `<small class="pill-boost">×${bo.m} ${L("puntos", "points")}</small>` : ""}</button>`;
+      };
+    if (!times.length && isFull(selectedDate))
+      return `<div class="times"><h2 class="times-title">${esc(longDay(selectedDate))}</h2>
+        <div class="wl-box" id="wl-box"><strong>Este día está completo</strong><span>Si alguien cancela, te escribimos al momento para que elijas hora antes que nadie.</span>
+        ${user ? "" : `<label for="wl-email">Tu correo</label><input id="wl-email" type="email" autocomplete="email" value="${esc(draft.email || "")}">`}
+        <button type="button" class="btn wide" id="wl-btn">Avísame si se libera</button></div></div>`;
+    if (!times.length) return `<p class="empty">${L("Sin horas libres ese día.", "No free times that day.")}</p>`;
+    const deals = Object.keys(av.deals?.[selectedDate] || {}).length;
+    return `<div class="times"><h2 class="times-title">${esc(longDay(selectedDate))}</h2>${morning.length ? `<p class="times-label">${L("Mañana", "Morning")}</p><div class="time-grid">${morning.map(pill).join("")}</div>` : ""}${afternoon.length ? `<p class="times-label">${L("Tarde", "Afternoon")}</p><div class="time-grid">${afternoon.map(pill).join("")}</div>` : ""}${deals ? `<p class="deal-note">${L("Las horas con «-%» llevan precio rebajado.", "Times marked “-%” have a lower price.")}</p>` : ""}</div>${extrasHtml()}`;
+  };
+
+  const extrasHtml = () => {
+    if (canExtras)
+      return `<div class="xb-extras" role="group" aria-label="${L("Extras", "Extras")}"><p class="xb-title">${L("Extras", "Extras")} <small>${L("(opcional)", "(optional)")}</small></p>${extrasFor(s)
+        .map(
+          (e) =>
+            `<label class="xb-row"><span class="xb-name"><b>${esc(tx(e.name))}</b>${e.desc ? `<small>${esc(tx(e.desc))}</small>` : ""}</span><span class="xb-price">+${euro(e.price)}</span><span class="switch"><input type="checkbox" data-extra="${esc(e.id)}" ${(draft.extras || []).includes(e.id) ? "checked" : ""} aria-label="${esc(tx(e.name))} +${euro(e.price)}"><i></i></span></label>`,
+        )
+        .join("")}</div>`;
+    // Cambiar de hora: los extras de la cita se conservan (y su duración); aquí solo se enseñan.
+    const ex = (draft.extras || []).map((id) => (catalog.extras || []).find((e) => e.id === id)?.name).filter(Boolean);
+    return moving && ex.length ? `<p class="xb-keep">${L("Incluye", "Includes")}: ${esc(ex.map(tx).join(", "))}</p>` : "";
+  };
+
   show(
     back(backTo, backLabel) +
-      heading(draft.moving ? "Elige la nueva hora" : "Día y hora") +
+      heading(moving ? "Elige la nueva hora" : "Día y hora") +
       `<div class="pick-summary">${face(p)}<div><strong>${esc(s.name)}</strong><span>${esc(p.name)} · ${s.duration} min · ${euro(s.price)}</span></div></div>` +
-      quickHtml +
       (openFrom
         ? `<p class="open-from">${L(`Aquí se reserva a partir del <b>${esc(fmtDay(openFrom, { weekday: "long", day: "numeric", month: "long" }))}</b>. Para antes, pide tu cita en Booksy.`, `Online booking here starts on <b>${esc(longDay(openFrom))}</b>. For earlier dates, book on Booksy.`)}${
             catalog.rules.openBefore ? ` <a href="${esc(catalog.rules.openBefore)}" target="_blank" rel="noopener noreferrer">${L("Ir a Booksy ↗", "Go to Booksy ↗")}</a>` : ""
           }</p>`
         : "") +
-      `<div class="cal-card"><div class="cal-head"><button type="button" class="cal-nav" id="prev-month" aria-label="Mes anterior" ${calMonth <= thisMonth ? "disabled" : ""}>‹</button><strong>${monthName}</strong><button type="button" class="cal-nav" id="next-month" aria-label="Mes siguiente" ${calMonth >= maxMonth ? "disabled" : ""}>›</button></div><div class="cal-week">${L("LMXJVSD", "MTWTFSS")
-        .split("")
-        .map((c) => `<span>${c}</span>`)
-        .join("")}</div><div class="cal-grid">${cells}</div><div class="cal-legend"><span><i></i>Muchas horas</span><span><i class="mid"></i>Algunas horas</span><span><i class="low"></i>Pocas horas</span></div></div>` +
-      (selectedDate && full.has(selectedDate) && !times.length
-        ? `<div class="times"><h2 class="times-title">${esc(longDay(selectedDate))}</h2>
-            <div class="wl-box" id="wl-box"><strong>Este día está completo</strong><span>Si alguien cancela, te escribimos al momento para que elijas hora antes que nadie.</span>
-            ${user ? "" : `<label for="wl-email">Tu correo</label><input id="wl-email" type="email" autocomplete="email" value="${esc(draft.email || "")}">`}
-            <button type="button" class="btn wide" id="wl-btn">Avísame si se libera</button></div></div>`
-        : selectedDate
-        ? `<div class="times"><h2 class="times-title">${esc(longDay(selectedDate))}</h2>${morning.length ? `<p class="times-label">${L("Mañana", "Morning")}</p><div class="time-grid">${morning.map(pill).join("")}</div>` : ""}${afternoon.length ? `<p class="times-label">${L("Tarde", "Afternoon")}</p><div class="time-grid">${afternoon.map(pill).join("")}</div>` : ""}</div>`
-        : quick
-          ? `<p class="muted">${L("Toca un día del calendario para ver sus horas.", "Tap a day on the calendar to see its times.")}</p>`
-          : '<p class="empty">No quedan horas libres este mes. Prueba el mes siguiente.</p>') +
+      `<div class="dstrip-head"><p class="section-label" style="margin:0">${L("Elige el día", "Pick a day")}</p><button type="button" class="more-dates" id="more-dates" aria-expanded="${calOpen}">${L("Más fechas", "More dates")} ${svg(ICONS.cal)}</button></div>` +
+      `<div class="dstrip" id="dstrip" role="group" aria-label="${L("Próximos días", "Next days")}"></div>` +
+      `<div id="cal-wrap" ${calOpen ? "" : "hidden"}></div>` +
+      `<div id="times-wrap"></div>` +
       `<div style="height:150px"></div>`,
   );
-  $("#prev-month").onclick = () => ((calMonth = shiftMonth(calMonth, -1)), (dayPicked = false), render());
-  $("#next-month").onclick = () => ((calMonth = shiftMonth(calMonth, 1)), (dayPicked = false), render());
-  $$(".cal-cell[data-day]:not([disabled])").forEach((b) => (b.onclick = () => ((selectedDate = b.dataset.day), (dayPicked = true), render())));
-  $("#wl-btn")?.addEventListener("click", async (e) => {
-    const email = user ? user.email : ($("#wl-email")?.value || "").trim();
-    if (!user && !$("#wl-email").reportValidity()) return;
-    e.currentTarget.disabled = true;
-    try {
-      await api("waitlist", { service: s.id, provider: draft.provider, date: selectedDate, email });
-      if (!user) Object.assign(draft, { email }), saveDraft();
-      $("#wl-box").innerHTML = L(
-        `<strong>Listo, te avisamos</strong><span>Si se libera una hora el ${esc(shortDay(selectedDate))}, te llega un correo a ${esc(email)}. Se la lleva quien reserve primero.</span>`,
-        `<strong>Done, we'll let you know</strong><span>If a time opens up on ${esc(shortDay(selectedDate))}, you'll get an email at ${esc(email)}. First to book gets it.</span>`,
-      );
-    } catch (err) {
-      e.currentTarget.disabled = false;
-      toast(err.message);
-    }
-  });
 
-  // Elegir hora solo la marca; se avanza con «Continuar» por si se equivoca.
-  $$("[data-qtime]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        tap();
-        Object.assign(draft, { date: b.dataset.qdate, start: b.dataset.qtime });
-        saveDraft();
-        go("details");
-      }),
-  );
+  if (!$("#dstrip")) return; // otra pantalla se ha pintado mientras tanto
+  // La barra de abajo: extras + «Tu cita» + Continuar. Se repinta sin tocar el resto de la pantalla.
   const bar = document.createElement("div");
   bar.className = "continue-bar visible";
-  bar.innerHTML = `<div class="continue-info"><span>${draft.moving ? "Nueva hora" : "Tu cita"}</span><strong id="continue-when">Elige una hora</strong></div><button type="button" class="btn" id="continue-btn" disabled>${draft.moving ? "Cambiar" : "Continuar"}</button>`;
-  if (!quick || selectedDate) $("#app").append(bar);
+  $("#app").append(bar);
+  const barHtml = () => {
+    const picked = draft.date === selectedDate && !!draft.start && timesOf(selectedDate).includes(draft.start);
+    const ex = moving ? 0 : chosenExtras(s).reduce((a, e) => a + e.price, 0);
+    const deal = picked && !moving ? draft.deal : null;
+    return (
+      `<div class="xb-foot"><div class="continue-info"><span>${moving ? "Nueva hora" : "Tu cita"}</span><strong id="continue-when">${picked ? `${esc(shortDay(selectedDate))} · ${esc(draft.start)}` : "Elige una hora"}</strong>${
+        picked && !moving ? `<em class="xb-total">${L("Total", "Total")} ${deal ? `<s>${euro(round2(s.price + ex))}</s> ` : ""}<b>${euro(round2((deal ? deal.price : s.price) + ex))}</b></em>` : ""
+      }</div><button type="button" class="btn" id="continue-btn" ${picked ? "" : "disabled"}>${moving ? "Cambiar" : "Continuar"}</button></div>`
+    );
+  };
+
+  const paint = () => {
+    $("#dstrip").innerHTML = stripHtml();
+    $("#cal-wrap").innerHTML = calHtml();
+    $("#cal-wrap").hidden = !calOpen;
+    $("#more-dates").setAttribute("aria-expanded", String(calOpen));
+    $("#times-wrap").innerHTML = timesHtml();
+    bar.hidden = !selectedDate || !timesOf(selectedDate).length;
+    bar.innerHTML = barHtml();
+    bind();
+    const act = $(".dchip.active");
+    if (act) {
+      const st = $("#dstrip");
+      st.scrollLeft = act.offsetLeft - (st.clientWidth - act.offsetWidth) / 2;
+    }
+  };
+  const chooseDay = async (d) => {
+    selectedDate = d;
+    dayPicked = true;
+    if (d.slice(0, 7) !== calMonth) calMonth = d.slice(0, 7);
+    await load();
+    // Si lo elegido antes era de otro día, ya no vale.
+    if (draft.date !== d) delete draft.start;
+    paint();
+  };
+  // Elegir hora solo la marca; se avanza con «Continuar» por si se equivoca.
   const pick = (b) => {
     $$(".time-pill.selected").forEach((x) => (x.classList.remove("selected"), x.setAttribute("aria-pressed", "false")));
     b.classList.add("selected");
     b.setAttribute("aria-pressed", "true");
     draft.date = selectedDate;
     draft.start = b.dataset.time;
+    draft.deal = b.dataset.deal ? { price: Number(b.dataset.deal), base: Number(b.dataset.base), kind: b.dataset.kind, amount: Number(b.dataset.amount) } : null;
     // Puntos que ganará con esta hora (los guarda el resumen de la reserva).
-    draft.pts = { n: Number(b.dataset.pts) || avail.base || 0, m: Number(b.dataset.m) || 1 };
+    draft.pts = { n: Number(b.dataset.pts) || months[selectedDate.slice(0, 7)]?.base || 0, m: Number(b.dataset.m) || 1 };
     saveDraft();
-    $("#continue-when").textContent = `${shortDay(selectedDate)} · ${b.dataset.time}`;
-    $("#continue-btn").disabled = false;
+    bar.innerHTML = barHtml();
+    bindBar();
   };
-  $$("[data-time]").forEach((b) => {
-    b.setAttribute("aria-pressed", "false");
-    b.onclick = () => pick(b);
-    if (draft.date === selectedDate && draft.start === b.dataset.time) pick(b);
-  });
-  // Las horas quedan por encima de la barra fija, sin taparla.
-  requestAnimationFrame(() => {
-    const times = document.querySelector(".times, .empty");
-    const bar = document.querySelector(".continue-bar");
-    if (!times || !bar) return;
-    const gap = times.getBoundingClientRect().bottom - bar.getBoundingClientRect().top + 12;
-    if (gap > 0) window.scrollBy({ top: gap, behavior: "smooth" });
-  });
-  const cbtn = $("#continue-btn");
-  if (cbtn) cbtn.onclick = async (e) => {
-    if (draft.date !== selectedDate || !draft.start) return;
-    if (!draft.moving) return go("details");
-    e.currentTarget.disabled = true;
-    try {
-      await api(draft.magic ? `cita/${draft.moving}/${draft.magic}/move` : `bookings/${draft.moving}/move`, { date: draft.date, start: draft.start });
-      availCache.clear();
-      const id = draft.moving,
-        day = draft.date,
-        tok = draft.magic;
-      draft = {};
+  let extraSeq = 0;
+  const toggleExtra = async (id, on) => {
+    const set = new Set(draft.extras || []);
+    on ? set.add(id) : set.delete(id);
+    draft.extras = [...set];
+    saveDraft();
+    const mine = ++extraSeq;
+    // Con más minutos pueden desaparecer horas: se vuelven a pedir con la duración nueva.
+    await load();
+    if (mine !== extraSeq) return;
+    if (draft.start && draft.date === selectedDate && !timesOf(selectedDate).includes(draft.start)) {
+      delete draft.start;
+      delete draft.deal;
       saveDraft();
-      toast("Cita cambiada.");
-      if (staff && staffMove === id) {
-        staffMove = "";
-        staffDay = day;
-        return go("equipo");
-      }
-      go(tok ? `cita/${id}/${tok}` : "booking/" + id);
-    } catch (err) {
-      e.currentTarget.disabled = false;
-      availCache.clear();
-      toast(err.message);
+      toast(L("Con ese extra la cita dura más y esa hora ya no cabe. Elige otra.", "With that extra the booking takes longer and that time no longer fits. Pick another."));
     }
+    paint();
   };
+  const bindBar = () => {
+    const cbtn = bar.querySelector("#continue-btn");
+    if (cbtn)
+      cbtn.onclick = async (e) => {
+        if (draft.date !== selectedDate || !draft.start || !timesOf(selectedDate).includes(draft.start)) return;
+        if (!moving) return go("details");
+        e.currentTarget.disabled = true;
+        try {
+          await api(draft.magic ? `cita/${draft.moving}/${draft.magic}/move` : `bookings/${draft.moving}/move`, { date: draft.date, start: draft.start });
+          availCache.clear();
+          const id = draft.moving,
+            day = draft.date,
+            tok = draft.magic;
+          draft = {};
+          saveDraft();
+          toast("Cita cambiada.");
+          if (staff && staffMove === id) {
+            staffMove = "";
+            staffDay = day;
+            return go("equipo");
+          }
+          go(tok ? `cita/${id}/${tok}` : "booking/" + id);
+        } catch (err) {
+          e.currentTarget.disabled = false;
+          availCache.clear();
+          toast(err.message);
+        }
+      };
+  };
+  const bind = () => {
+    $$("[data-extra]").forEach((i) => (i.onchange = () => toggleExtra(i.dataset.extra, i.checked)));
+    $$("[data-sday]").forEach((b) => (b.onclick = () => chooseDay(b.dataset.sday)));
+    $$(".cal-cell[data-day]:not([disabled])").forEach((b) => (b.onclick = () => chooseDay(b.dataset.day)));
+    $("#prev-month")?.addEventListener("click", async () => ((calMonth = shiftMonth(calMonth, -1)), await load(), paint()));
+    $("#next-month")?.addEventListener("click", async () => ((calMonth = shiftMonth(calMonth, 1)), await load(), paint()));
+    $$("[data-time]").forEach((b) => {
+      b.setAttribute("aria-pressed", "false");
+      b.onclick = () => pick(b);
+      if (draft.date === selectedDate && draft.start === b.dataset.time) (b.classList.add("selected"), b.setAttribute("aria-pressed", "true"));
+    });
+    // Un día completo: avisar si se libera.
+    $("#wl-btn")?.addEventListener("click", async (e) => {
+      const email = user ? user.email : ($("#wl-email")?.value || "").trim();
+      if (!user && !$("#wl-email").reportValidity()) return;
+      e.currentTarget.disabled = true;
+      try {
+        await api("waitlist", { service: s.id, provider: draft.provider, date: selectedDate, email });
+        if (!user) Object.assign(draft, { email }), saveDraft();
+        $("#wl-box").innerHTML = L(
+          `<strong>Listo, te avisamos</strong><span>Si se libera una hora el ${esc(shortDay(selectedDate))}, te llega un correo a ${esc(email)}. Se la lleva quien reserve primero.</span>`,
+          `<strong>Done, we'll let you know</strong><span>If a time opens up on ${esc(shortDay(selectedDate))}, you'll get an email at ${esc(email)}. First to book gets it.</span>`,
+        );
+      } catch (err) {
+        e.currentTarget.disabled = false;
+        toast(err.message);
+      }
+    });
+    bindBar();
+  };
+  $("#more-dates").onclick = () => {
+    calOpen = !calOpen;
+    $("#cal-wrap").hidden = !calOpen;
+    $("#more-dates").setAttribute("aria-expanded", String(calOpen));
+    if (calOpen) $("#cal-wrap").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  };
+  paint();
 }
 
 // ── Club ───────────────────────────────────────────────────────────────────
@@ -4220,7 +4349,7 @@ function guestDetails(s, p, summary) {
       guestSetup = await guestCardSheet({ name, phone, website: d.website }, s);
       if (!guestSetup) return toast(L("Sin tarjeta en garantía no podemos guardar la cita.", "We can't save the booking without a card guarantee."));
     }
-    const payload = { service: draft.service, provider: draft.provider, date: draft.date, start: draft.start, terms: true, key: draft.key, name, phone, ...(email ? { email } : {}), website: d.website || "", ...(guestSetup ? { setup: guestSetup } : {}) };
+    const payload = { service: draft.service, provider: draft.provider, date: draft.date, start: draft.start, terms: true, key: draft.key, extras: chosenExtras(s).map((e) => e.id), name, phone, ...(email ? { email } : {}), website: d.website || "", ...(guestSetup ? { setup: guestSetup } : {}) };
     let r;
     try {
       for (let i = 0; ; i++) {
@@ -4248,7 +4377,7 @@ function guestDetails(s, p, summary) {
     }
     availCache.clear();
     guestSetup = null;
-    lastBooked = { id: r.id, manage: r.manage, contact: email, service: s, provider: (r.provider && provById(r.provider.id)) || r.provider || p, date: draft.date, start: draft.start };
+    lastBooked = { id: r.id, manage: r.manage, contact: email, service: s, provider: (r.provider && provById(r.provider.id)) || r.provider || p, date: draft.date, start: draft.start, end: r.end, price: r.price, basePrice: r.basePrice, discount: r.discount, extras: r.extras, extrasTotal: r.extrasTotal, duration: r.duration };
     draft = {};
     saveDraft();
     go("booked");
