@@ -269,7 +269,7 @@ function getAvail(service, provider, month, extras = []) {
     const p = api(`avail?service=${encodeURIComponent(service)}&provider=${encodeURIComponent(provider)}&month=${month}${staff ? "&staff=1" : ""}${ex ? "&extras=" + encodeURIComponent(ex) : ""}`).then((r) =>
       // `boost` y `base`: puntos extra por hora (×2 en horas flojas) y puntos de una hora normal.
       // `deals`: horas con precio rebajado ({ fecha: { hora: { kind, price, base, amount } } }).
-      Object.defineProperties(r.days, { full: { value: new Set(r.full || []) }, boost: { value: r.boost || {} }, deals: { value: r.deals || {} }, base: { value: r.base || 0 }, baseLabel: { value: r.baseLabel || "" } }),
+      Object.defineProperties(r.days, { full: { value: new Set(r.full || []) }, boost: { value: r.boost || {} }, points: { value: r.points || {} }, deals: { value: r.deals || {} }, base: { value: r.base || 0 }, baseLabel: { value: r.baseLabel || "" } }),
     );
     p.catch(() => availCache.delete(k));
     availCache.set(k, { p, at: Date.now() });
@@ -1390,7 +1390,7 @@ const pages = {
   async move([id, tok]) {
     const { booking: b } = await api(tok ? `cita/${id}/${tok}` : "bookings/" + id);
     // Se cambia la hora, no el pedido: los extras de la cita (y sus minutos) cuentan para los huecos.
-    draft = { service: b.service.id, provider: b.provider.id, moving: b.id, extras: (b.extras || []).map((e) => e.id), ...(tok ? { magic: tok } : {}) };
+    draft = { service: b.service.id, provider: b.provider.id, moving: b.id, extras: (b.extras || []).map((e) => e.id), movePrice: bkPrice(b), moveTitle: bkTitle(b), moveMin: bkMinutes(b), ...(tok ? { magic: tok } : {}) };
     if (!calMonth) calMonth = monthKey(salonDate());
     const panel = !tok && staff && staffMove === b.id;
     await calendar({ backTo: panel ? "equipo" : tok ? `cita/${b.id}/${tok}` : `booking/${b.id}`, backLabel: panel ? "Volver a la agenda" : "Volver a la cita" });
@@ -1450,7 +1450,7 @@ const pages = {
         summary +
         `<form id="details" novalidate>
           <div class="quick-who">${user.photo ? `<img src="${esc(user.photo)}" alt="">` : `<b>${initial(user.name)}</b>`}<div><strong>${esc(user.name)}</strong><span>${esc(user.email)}${user.phone ? " · " + esc(user.phone) : ""}</span></div><a href="#profile">Cambiar</a></div>
-          <div class="club-joined"><span class="club-check">✓</span><div><strong>Eres del Club NOVA</strong><span>${L(`Cuando pagues esta cita en el estudio, sumas ${svcPoints(s)} puntos.`, `Once you pay for this booking at the studio, you earn ${svcPoints(s)} points.`)}</span></div></div>
+          <div class="club-joined"><span class="club-check">✓</span><div><strong>Eres del Club NOVA</strong><span>${L(`Cuando pagues esta cita en el estudio, sumas ${draft.pts?.n ?? svcPoints(s)} puntos.`, `Once you pay for this booking at the studio, you earn ${draft.pts?.n ?? svcPoints(s)} points.`)}</span></div></div>
           ${cardOn() ? guaranteeBox(s) : ""}
           ${merchBox(shop)}
           <button class="btn wide book-btn" type="submit">${cardOn() && !user.card ? "Añadir tarjeta y reservar" : "Confirmar reserva"}</button>
@@ -1524,7 +1524,7 @@ const pages = {
         return pickAlternative(err.data.alternatives);
       }
       availCache.clear();
-      lastBooked = { id: r.id, membership: r.membership, service: s, provider: (r.provider && provById(r.provider.id)) || r.provider || p, date: draft.date, start: draft.start, end: r.end, price: r.price, basePrice: r.basePrice, discount: r.discount, extras: r.extras, extrasTotal: r.extrasTotal, duration: r.duration, series: r.series, merch: r.merch };
+      lastBooked = { id: r.id, membership: r.membership, service: s, provider: (r.provider && provById(r.provider.id)) || r.provider || p, date: draft.date, start: draft.start, end: r.end, price: r.price, points: r.points, basePrice: r.basePrice, discount: r.discount, extras: r.extras, extrasTotal: r.extrasTotal, duration: r.duration, series: r.series, merch: r.merch };
       draft = {};
       saveDraft();
       go("booked");
@@ -1534,7 +1534,7 @@ const pages = {
   async booked() {
     if (!lastBooked) return go(user ? "bookings" : "home");
     const b = lastBooked,
-      pts = b.price != null ? Math.round(b.price * catalog.points.perEuro) : svcPoints(svcById(b.service.id) || b.service),
+      pts = b.points ?? (b.price != null ? Math.round(b.price * catalog.points.perEuro) : svcPoints(svcById(b.service.id) || b.service)),
       exNames = (b.extras || []).map((e) => tx(e.name));
     show(
       `<div class="booked-hero">
@@ -2176,7 +2176,7 @@ async function calendar({ backTo, backLabel }) {
   show(
     back(backTo, backLabel) +
       heading(moving ? "Elige la nueva hora" : "Día y hora") +
-      `<div class="pick-summary">${face(p)}<div><strong>${esc(s.name)}</strong><span>${esc(p.name)} · ${s.duration} min · ${euro(s.price)}</span></div></div>` +
+      `<div class="pick-summary">${face(p)}<div><strong>${esc(moving && draft.moveTitle ? draft.moveTitle : s.name)}</strong><span>${esc(p.name)} · ${moving && draft.moveMin ? draft.moveMin : s.duration} min · ${euro(moving && draft.movePrice != null ? draft.movePrice : s.price)}</span></div></div>` +
       (openFrom
         ? `<p class="open-from">${L(`Aquí se reserva a partir del <b>${esc(fmtDay(openFrom, { weekday: "long", day: "numeric", month: "long" }))}</b>. Para antes, pide tu cita en Booksy.`, `Online booking here starts on <b>${esc(longDay(openFrom))}</b>. For earlier dates, book on Booksy.`)}${
             catalog.rules.openBefore ? ` <a href="${esc(catalog.rules.openBefore)}" target="_blank" rel="noopener noreferrer">${L("Ir a Booksy ↗", "Go to Booksy ↗")}</a>` : ""
@@ -2238,10 +2238,17 @@ async function calendar({ backTo, backLabel }) {
     draft.start = b.dataset.time;
     draft.deal = b.dataset.deal ? { price: Number(b.dataset.deal), base: Number(b.dataset.base), kind: b.dataset.kind, amount: Number(b.dataset.amount) } : null;
     // Puntos que ganará con esta hora (los guarda el resumen de la reserva).
-    draft.pts = { n: Number(b.dataset.pts) || months[selectedDate.slice(0, 7)]?.base || 0, m: Number(b.dataset.m) || 1 };
+    setPts();
     saveDraft();
     bar.innerHTML = barHtml();
     bindBar();
+  };
+  // Puntos previstos: los calcula el servidor (precio con rebaja + extras, × horas flojas) y vienen en `points`.
+  // Un socio con la cita incluida no tiene rebaja: vale `nd`.
+  const setPts = () => {
+    const av = months[selectedDate.slice(0, 7)] || {},
+      e = av.points?.[selectedDate]?.[draft.start];
+    draft.pts = { n: (memberIncl(s, selectedDate) ? e?.nd ?? e?.n : e?.n) ?? av.base ?? 0, m: e?.m || 1 };
   };
   let extraSeq = 0;
   const toggleExtra = async (id, on) => {
@@ -2258,7 +2265,7 @@ async function calendar({ backTo, backLabel }) {
       delete draft.deal;
       saveDraft();
       toast(L("Con ese extra la cita dura más y esa hora ya no cabe. Elige otra.", "With that extra the booking takes longer and that time no longer fits. Pick another."));
-    }
+    } else if (draft.start && draft.date === selectedDate) setPts();
     paint();
   };
   const bindBar = () => {
@@ -4379,7 +4386,7 @@ function guestDetails(s, p, summary) {
     }
     availCache.clear();
     guestSetup = null;
-    lastBooked = { id: r.id, manage: r.manage, contact: email, service: s, provider: (r.provider && provById(r.provider.id)) || r.provider || p, date: draft.date, start: draft.start, end: r.end, price: r.price, basePrice: r.basePrice, discount: r.discount, extras: r.extras, extrasTotal: r.extrasTotal, duration: r.duration };
+    lastBooked = { id: r.id, manage: r.manage, contact: email, service: s, provider: (r.provider && provById(r.provider.id)) || r.provider || p, date: draft.date, start: draft.start, end: r.end, price: r.price, points: r.points, basePrice: r.basePrice, discount: r.discount, extras: r.extras, extrasTotal: r.extrasTotal, duration: r.duration };
     draft = {};
     saveDraft();
     go("booked");

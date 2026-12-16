@@ -1431,7 +1431,7 @@ async function bookFor(user, body, { from, via, guest = false, base = "" } = {})
       }),
       notifySalon(b, "Nueva cita"),
     ]);
-    return { out: { id: b.id, series, manage, end: b.end, duration: bookMinutes(b), price: bookPrice(b), basePrice: b.basePrice, extras: b.extras || [], extrasTotal: b.extrasTotal || 0, ...(b.discount ? { discount: b.discount } : {}), provider: { id: b.provider.id, name: b.provider.name }, ...(merch ? { merch: Shop.viewFor(merch) } : {}), ...(b.membership ? { membership: { included: true, plan: b.membership.planName, left: cover.left - 1 } } : {}) }, booking: b };
+    return { out: { id: b.id, series, manage, end: b.end, duration: bookMinutes(b), price: bookPrice(b), basePrice: b.basePrice, extras: b.extras || [], extrasTotal: b.extrasTotal || 0, points: pointsInfo(b).pts, ...(b.discount ? { discount: b.discount } : {}), provider: { id: b.provider.id, name: b.provider.name }, ...(merch ? { merch: Shop.viewFor(merch) } : {}), ...(b.membership ? { membership: { included: true, plan: b.membership.planName, left: cover.left - 1 } } : {}) }, booking: b };
   } finally {
     await cmd("DEL", "booking:" + email);
   }
@@ -3079,13 +3079,22 @@ const routes = {
     }
     // Puntos extra (información pública de la config): `base` = puntos de este servicio en una hora normal,
     // `boost[fecha][hora]` = { m: multiplicador, pts, label } solo en las horas con extra de horas flojas.
-    const boost = {};
+    // Los puntos previstos usan el MISMO importe que guardará la reserva (servicio rebajado + extras) y la
+    // misma fórmula que al cobrar (Boost.bookingPoints): `points[fecha][hora]` = { n, m, nd? } solo cuando
+    // difiere de `base` (hora normal, sin rebaja, con los extras). `nd` = puntos sin la rebaja (socios con la cita incluida).
+    const boost = {},
+      points = {},
+      full0 = cents((s0.price || 0) + ex.total),
+      bp = Boost.bookingPoints(full0, s.id, "", "");
     for (const [date, times] of Object.entries(days))
       for (const t of times) {
         const i = Boost.bookingPoints(s.price || 0, s.id, date, t);
         if (i.mult > 1) (boost[date] ||= {})[t] = { m: i.mult, pts: i.pts, label: i.tags[0] };
+        const d = PRICING.enabled && s.price > 0 ? Pricing.discountFor(PRICING, s.price, date, t) : null,
+          nd = Boost.bookingPoints(full0, s.id, date, t).pts,
+          n = d ? Boost.bookingPoints(cents(d.price + ex.total), s.id, date, t).pts : nd;
+        if (n !== bp.pts || nd !== bp.pts || i.mult > 1) (points[date] ||= {})[t] = { n, m: i.mult, ...(d && nd !== n ? { nd } : {}) };
       }
-    const bp = Boost.bookingPoints(s.price || 0, s.id, "", "");
     // Precios rebajados: `deals[fecha][hora]` = { kind, price, base } solo en las horas con rebaja (config del dueño;
     // la config en sí no se publica). El servidor lo vuelve a calcular al reservar.
     const deals = {};
@@ -3095,7 +3104,7 @@ const routes = {
           const d = Pricing.discountFor(PRICING, s.price, date, t);
           if (d) (deals[date] ||= {})[t] = { kind: d.kind, price: d.price, base: s.price, amount: d.amount };
         }
-    return { days, full, boost, deals, base: bp.pts, baseLabel: bp.tags.join(" · "), duration: s.duration };
+    return { days, full, boost, deals, points, base: bp.pts, baseLabel: bp.tags.join(" · "), duration: s.duration };
   },
 
   // El móvil manda una clave nueva con cada intento de reserva. Si se corta la

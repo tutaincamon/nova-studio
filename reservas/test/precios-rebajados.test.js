@@ -5,6 +5,7 @@ import handler from "../api/handler.js";
 import { getJSON } from "../api/_lib/store.js";
 import * as P from "../api/_lib/pricing.js";
 import * as T from "../api/_lib/time.js";
+import * as Boost from "../api/_lib/boost.js";
 
 let ipn = 0;
 function http(method, route, { body, cookie } = {}) {
@@ -179,6 +180,26 @@ describe("precios rebajados: servidor", { concurrency: 1 }, () => {
     assert.equal(b.price, 16.75);
     const out = await book(WED, "15:00", { price: 1 });
     assert.equal((await getJSON("bk:" + out.json.id)).price, 15, "fuera de franja, precio base");
+  });
+
+  test("puntos previstos: avail y la reserva coinciden con la fórmula del cobro (rebaja + extras, × horas flojas)", async () => {
+    const owner = await staff("airam");
+    assert.equal((await http("POST", "staff/pricing", { cookie: owner, body: { pricing: cfg() } })).status, 200);
+    const month = THU.slice(0, 7);
+    const sin = await http("GET", `avail&service=corte&provider=airam&month=${month}`);
+    const con = await http("GET", `avail&service=corte&provider=airam&month=${month}&extras=barba`);
+    // 15 € → 12,75 € rebajado, ×2 en hora floja: 12,75 × 10 × 2 = 255 (sin extras) y 16,75 × 10 × 2 = 335 (con barba, 4 €).
+    assert.equal(sin.json.points[THU]["12:00"].n, Boost.bookingPoints(12.75, "corte", THU, "12:00").pts);
+    assert.equal(sin.json.points[THU]["12:00"].n, 255);
+    assert.equal(sin.json.points[THU]["12:00"].m, 2);
+    assert.equal(sin.json.points[THU]["12:00"].nd, 300, "sin rebaja (cita incluida en membresía)");
+    assert.equal(con.json.points[THU]["12:00"].n, 335);
+    assert.equal(con.json.base, Boost.bookingPoints(19, "corte", "", "").pts, "hora normal, sin rebaja, con extras");
+    const r = await book(THU, "12:00", { extras: ["barba"] });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal(r.json.price, 16.75);
+    assert.equal(r.json.points, 335, "la reserva devuelve lo mismo que avail");
+    assert.equal(r.json.points, Boost.bookingPoints(r.json.price, "corte", THU, "12:00").pts);
   });
 
   test("reprogramar recalcula: sin rebaja vuelve al base, con rebaja la aplica", async () => {
