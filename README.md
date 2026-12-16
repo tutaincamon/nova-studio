@@ -219,3 +219,26 @@ Cubre el acceso (código obligatorio, y que en producción sin correo no hay ses
 **MODO_DEMO=1** ya no es solo «entrar con el correo»: la primera petición a la API siembra datos de ejemplo (`api/_lib/demo-seed.js`): 10 clientes `@demo.nova.test`, 3 socios NOVA+, citas del mes anterior y del actual (las pasadas, cobradas), cancelaciones (algunas con su hueco ocupado después por otra cita) y 4 pedidos de la tienda. Es determinista, idempotente (marca `demoseed:ready`) y está **aislada**: en demo las claves de la app llevan el prefijo `bnova-demo:` (o `STORE_PREFIX`, si existe) y las compartidas con la web de la tienda van a `bnova-demo:shared:…`. Nunca escribe en `bnova:*`, `supply:*` ni `preventa:*`. En demo, `auth/verify` con el correo y cualquier código de 6 cifras también deja entrar (además del camino directo de `auth/request`). Panel del equipo: el PIN está en `STAFF_PIN_*` / `STAFF_PIN` (en local sin variables, el de `config.js`). Sin variables nuevas.
 
 **Resumen del mes** (panel → Más → Tu negocio, solo dueño; `GET /api/staff/resumen?month=AAAA-MM`): citas reservadas por la app (`created` en el mes y `by` cliente) con su ingreso estimado (lo cobrado en caja o, si no, el precio), huecos recuperados (cancelación de la app cuya franja ocupa después otra cita reservada tras cancelar), pedidos pagados de la tienda de la app y ahorro estimado frente a Booksy (`RESUMEN.booksyMonthly` en `config.js`, editable). Tests: `test/demo-resumen.test.js`.
+
+## Marca de demostración (Faro Barber Club)
+
+Para enseñar la app a otras barberías sin enseñar datos de Nova hay una marca inventada, **Faro Barber Club** (Telde). Nova sigue siendo la marca por defecto: sin la marca demo, la app es exactamente la de siempre.
+
+Todo lo de la marca vive en `reservas/brands/demo/`:
+
+- `brand.js`: nombre, lista ordenada `replace` (textos que se cambian en todos los archivos de texto de la copia) y `config` (lo que no es solo texto: datos de contacto, precios, equipo, comisiones, tienda, membresía y catálogo de ropa).
+- `assets/`: las imágenes de la marca (ver lista abajo). El build NO copia ninguna imagen de `reservas/assets/` salvo `fonts/` y `leaflet/`.
+
+Generar la copia (no se despliega desde `reservas/`, sino desde esa carpeta):
+
+```
+node reservas/scripts/build-brand.js demo <carpeta>
+```
+
+El build copia `reservas/` sin `node_modules`, `test`, `scripts`, `brands`, `dev-*` ni README; aplica `replace`; escribe `api/_lib/brand.json` (que `api/_lib/config.js` mezcla sobre sus constantes si existe) y un `package.json` propio (`faro-demo`); y **falla** si falta alguna imagen que el código nombra o si queda algún rastro de Nova (contenido o nombres de archivo; se dice archivo y línea). `--allow-missing-assets` solo sirve para tests. La copia se despliega en Vercel como proyecto aparte.
+
+Variables de entorno de la demo (solo nombres; los valores los pones tú): `MODO_DEMO=1`, `STORE_PREFIX=bfaro-demo:` (todas las claves, también las compartidas con la tienda, cuelgan de ahí), `STAFF_PIN_RUBEN`, `STAFF_PIN_DAILOS`, `STAFF_PIN_NAYRA`, `STAFF_PIN` (el dueño, Rubén, también entra con esta), `CRON_SECRET`, `SUPPLY_OFERTA_URL=off` (en la copia ya es «off» por defecto) y las de Redis (`KV_REST_API_URL`/`KV_REST_API_TOKEN` o `UPSTASH_REDIS_REST_*`). Cada clave de barbero es `STAFF_PIN_` + el id en mayúsculas (`pinOf` en `api/handler.js`).
+
+Imágenes que necesita `brands/demo/assets/`: `acabado.jpg`, `apple-touch-icon.png`, `cabina.jpg`, `casa.jpg`, `dailos.jpg`, `favicon-96.png`, `hero-plata-wide.jpg`, `hero-plata.jpg`, `hero-rosa-wide.jpg`, `hero-rosa.jpg`, `hero-wide.jpg`, `hero.jpg`, `icon-192.png`, `icon-512.png`, `logo.png`, `mapa.jpg`, `nayra.jpg`, `oficio.jpg`, `ruben.jpg`, `supply-rosa.jpg`, `supply.jpg` y, en `supply/`, `camiseta-negra.jpg`, `camiseta-arena.jpg`, `sudadera-gris.jpg`, `gorra-negra.jpg` (opcionales, con ese mismo nombre: las versiones `.webp` de las portadas).
+
+Otra barbería: copia `reservas/brands/demo` a `reservas/brands/<otra>`, cambia `slug`, `name`, `short`, `replace` y `config`, pon sus imágenes y ejecuta `node reservas/scripts/build-brand.js <otra> <carpeta>`. (Ojo: el detector de rastros de `scripts/build-brand.js` busca los nombres de Nova; para otra marca de origen distinta hay que ajustar `LEAK`.) Tests: `reservas/test/brand-demo.test.js`.

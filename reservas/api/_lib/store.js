@@ -12,7 +12,7 @@ export const demoOn = () => DEMO;
 export const prefix = () => PREFIX;
 // Claves compartidas con la tienda web (supply:*, preventa:*): en demo van a un
 // espacio propio, nunca a las reales.
-export const SHARED_DEMO = "bnova-demo:shared:";
+export const SHARED_DEMO = (process.env.STORE_PREFIX || "bnova-demo:") + "shared:";
 // Solo para pruebas (memoria local): todas las claves tal cual están guardadas.
 export const memKeys = () => [...mem.keys()].filter((k) => alive(k));
 

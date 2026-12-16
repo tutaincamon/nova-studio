@@ -20,6 +20,7 @@ import crypto from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { sharedPipe } from "./store.js";
+import { BRAND } from "./config.js";
 
 export const K = { cat: "supply:catalogo", stock: "supply:stock", apart: "supply:apartadas", ventas: "supply:ventas", pedidos: "preventa:pedidos" };
 export const ESTADOS = ["disponible", "proximamente", "agotado", "oculto"];
@@ -36,6 +37,8 @@ export const SEED = [
   { id: "p-vaqueros", nombre: "Vaqueros", variante: "", color: "", precio: null, estado: "proximamente", tallas: [], foto: "d2-vaqueros-delante.jpg" },
   { id: "p-short", nombre: "Short", variante: "", color: "", precio: null, estado: "proximamente", tallas: [], foto: "d2-short-delante.jpg" },
 ];
+// Marca de demostración: su catálogo de ropa sustituye al de arranque (ver config.js).
+if (BRAND?.config?.supplySeed) SEED.splice(0, SEED.length, ...BRAND.config.supplySeed);
 export const TALLAS = ["XS", "S", "M", "L", "XL", "XXL", "3XL"];
 
 const parse = (v) => {
@@ -217,6 +220,7 @@ export async function fotoBytes(foto, { fetchFn = globalThis.fetch } = {}) {
   try {
     return { bytes: await readFile(FOTO_DIR + f), type: fotoMime(f) };
   } catch {}
+  if (!FOTO_WEB) return null; // sin web de Supply (marca de demostración): sin red
   try {
     const r = await fetchFn(FOTO_WEB + f, { redirect: "follow", signal: AbortSignal.timeout(5000) });
     if (!r.ok) return null;
